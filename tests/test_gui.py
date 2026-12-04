@@ -13,8 +13,8 @@ def drop(qapp, canvas, paths, zone=None, band=False, mods=Qt.NoModifier):
     mime.setUrls([QUrl.fromLocalFile(p) for p in paths])
     pos = canvas._span_band_rect().center() if band else canvas._zone_rect(zone).center()
     actions = Qt.CopyAction | Qt.MoveAction
-    qapp.sendEvent(canvas, QDragEnterEvent(pos.toPoint(), actions, mime, Qt.LeftButton, mods))
-    move = QDragMoveEvent(pos.toPoint(), actions, mime, Qt.LeftButton, mods)
+    qapp.sendEvent(canvas, QDragEnterEvent(QPointF(pos), actions, mime, Qt.LeftButton, mods))
+    move = QDragMoveEvent(QPointF(pos), actions, mime, Qt.LeftButton, mods)
     qapp.sendEvent(canvas, move)
     assert move.isAccepted() and move.dropAction() == Qt.CopyAction  # never Move: files stay put
     qapp.sendEvent(canvas, QDropEvent(QPointF(pos), actions, mime, Qt.LeftButton, mods))
@@ -22,13 +22,14 @@ def drop(qapp, canvas, paths, zone=None, band=False, mods=Qt.NoModifier):
 
 
 def test_drops(qapp, window, tmp_path):
+    # Paths are compared as stored: one normalised spelling, whatever the source.
     c = window.canvas
     r, g, b = (solid(tmp_path / f"{n}.png", 40, 40, col) for n, col in
                (("r", (255, 0, 0)), ("g", (0, 255, 0)), ("b", (0, 0, 255))))
     drop(qapp, c, [r], band=True)
     assert window.comp.top(0).is_span
     drop(qapp, c, [g], zone=1)
-    assert window.comp.top(1).path == g and window.comp.top(0).is_span
+    assert window.comp.top(1).path == os.path.normpath(g) and window.comp.top(0).is_span
     window.comp.clear_all()
     drop(qapp, c, [r, g, b], zone=0)
     assert [os.path.basename(window.comp.top(z).path) for z in range(3)] == ["r.png", "g.png", "b.png"]

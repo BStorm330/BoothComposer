@@ -10,6 +10,7 @@ alpha keeps the wrap behind it.
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, replace
 from typing import Callable
 
@@ -28,6 +29,12 @@ FIT_MODES = [
     (FIT_FIT, "Fit (letterbox)"),
 ]
 FIT_SHORT = {FIT_STRETCH: "Stretch", FIT_FILL: "Fill", FIT_FIT: "Fit"}
+
+
+def normalize_path(path: str) -> str:
+    """One spelling per file. Drops from Explorer arrive as C:/x/y.png (via
+    QUrl), dialogs and the bucket give C:\\x\\y.png. Store them all the same way."""
+    return os.path.normpath(os.path.abspath(path))
 
 
 @dataclass
@@ -189,7 +196,7 @@ class Composition(QObject):
         "New drops" setting). Use ``replace_path`` to keep an image's settings."""
         first, last = self._clamp(first, first if last is None else last)
         self._checkpoint()
-        self._bring_to_top(Placement(path, first, last, fit, flip_h))
+        self._bring_to_top(Placement(normalize_path(path), first, last, fit, flip_h))
         self.changed.emit()
 
     def place_many(self, paths: list[str], start_zone: int, fit: str = FIT_STRETCH) -> int:
@@ -201,7 +208,7 @@ class Composition(QObject):
         self._checkpoint()
         for offset, path in enumerate(paths):
             z = start_zone + offset
-            self._bring_to_top(Placement(path, z, z, fit, False))
+            self._bring_to_top(Placement(normalize_path(path), z, z, fit, False))
         self.changed.emit()
         return len(paths)
 
@@ -243,6 +250,7 @@ class Composition(QObject):
 
     def replace_path(self, index: int, path: str) -> None:
         """Swap the file of an existing placement, keeping its zones, fit and flip."""
+        path = normalize_path(path)
         if self.placements[index].path == path:
             return
         self._checkpoint()

@@ -162,6 +162,14 @@ python -m pytest tests
 `tests/test_review_findings.py` has one regression test per issue from the December 2026 review.
 Each was checked by putting the bug back and watching its test fail.
 
+## Changes in 1.1.1
+
+* File paths are stored in one form. Files dropped from Explorer used to be stored as
+  `C:/…/file.png` while everything else used `C:\…\file.png`. This was caught by the first
+  Windows build.
+* The GitHub workflow uses the Node 24 versions of the checkout, setup-python and upload-artifact
+  actions.
+
 ## Changes in 1.1.0
 
 * `@2x` artwork now fills its zone. It used to be drawn at half size.

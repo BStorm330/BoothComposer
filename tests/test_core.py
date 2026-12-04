@@ -1,4 +1,6 @@
 """Layout, model and compositor basics."""
+import os
+
 from PySide6.QtGui import QColor
 
 from booth.compositor import Compositor
@@ -88,6 +90,19 @@ def test_move_swap_copy_and_spans(qapp, tmp_path):
     assert len(comp.placements) == 1 and comp.top(0) is None and comp.top(2) is None
     comp.clear_all()
     assert comp.place_many([f["red"], f["green"], f["blue"]], 1) == 2
+
+
+def test_paths_stored_in_one_form(qapp, tmp_path):
+    """Explorer drops arrive as forward-slash URLs on Windows; all sources must
+    end up stored the same way (regression from the first Windows CI run)."""
+    comp, r, f = make(tmp_path)
+    forward = f["red"].replace(os.sep, "/").replace("/red.png", "/./red.png")  # also differs on Linux
+    comp.place(forward, 0)
+    comp.place_many([forward], 1)
+    comp.place(f["red"], 2)
+    assert comp.top(0).path == comp.top(1).path == comp.top(2).path == os.path.normpath(f["red"])
+    comp.replace_path(comp.top_index(2), forward)
+    assert comp.top(2).path == os.path.normpath(f["red"])
 
 
 def test_missing_file_placeholder(qapp, tmp_path):
