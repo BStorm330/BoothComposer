@@ -1,0 +1,80 @@
+# Builds BoothComposer.exe on a real Windows machine on every push.
+# Download it from the run's "Artifacts" section, or push a tag like v1.1.0
+# to get a GitHub Release with the .exe attached.
+name: Windows build
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write  # only used to attach the .exe to a release on version tags
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller pytest
+
+      - name: Run tests on Windows
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q tests
+
+      - name: Build BoothComposer.exe
+        run: >
+          pyinstaller --noconfirm --clean --windowed --onefile
+          --name BoothComposer --icon assets/app.ico
+          --add-data "assets;assets" main.py
+
+      - name: Smoke-test the packaged .exe (headless)
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP "smoke-offscreen.log"
+          $p = Start-Process -FilePath "dist\BoothComposer.exe" -ArgumentList @("--smoke-test", $log) -Wait -PassThru
+          if (Test-Path $log) { Get-Content $log }
+          if ($p.ExitCode -ne 0) { throw "Packaged smoke test failed (exit code $($p.ExitCode))" }
+
+      - name: Smoke-test the packaged .exe (native Windows display plugin)
+        shell: pwsh
+        continue-on-error: true  # hosted runners usually allow windows; don't fail the build if not
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP "smoke-windows.log"
+          $p = Start-Process -FilePath "dist\BoothComposer.exe" -ArgumentList @("--smoke-test", $log) -Wait -PassThru
+          if (Test-Path $log) { Get-Content $log }
+          if ($p.ExitCode -ne 0) { throw "Native-platform smoke test failed (exit code $($p.ExitCode))" }
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release | Out-Null
+          Copy-Item dist\BoothComposer.exe, layouts.json, README.md release\
+          Compress-Archive -Path release\* -DestinationPath BoothComposer-windows.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BoothComposer-windows
+          path: release/
+          if-no-files-found: error
+
+      - name: Attach to GitHub release (version tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: BoothComposer-windows.zip

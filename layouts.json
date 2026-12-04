@@ -1,0 +1,16 @@
+{
+  "_help": "Zones run left to right across the output and must add up to the width. facing: 0 = front (audience), -90 = left, 90 = right, 180 = back. cabinet = [w, h] in pixels, only used for grid lines. A layout named 'DJ Booth' replaces the built-in one. Restart the app after editing.",
+  "layouts": [
+    {
+      "name": "DJ Booth",
+      "width": 960,
+      "height": 384,
+      "cabinet": [192, 192],
+      "zones": [
+        { "name": "Left side",  "width": 192, "facing": -90 },
+        { "name": "Front",      "width": 576, "facing": 0 },
+        { "name": "Right side", "width": 192, "facing": 90 }
+      ]
+    }
+  ]
+}

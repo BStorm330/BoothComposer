@@ -1,0 +1,11 @@
+# Local Python environment and build output (created by run.bat / build_exe.bat)
+.venv/
+build/
+dist/
+*.spec
+__pycache__/
+*.pyc
+.pytest_cache/
+# Windows clutter
+Thumbs.db
+desktop.ini
