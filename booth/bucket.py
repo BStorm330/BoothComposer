@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QLineEdit, QLis
                                QListWidgetItem, QSlider, QToolButton, QVBoxLayout, QWidget)
 
 from . import theme
+from .dragdiag import LOG
 from .media import is_supported, normalize_image
 
 PATH_ROLE = Qt.UserRole + 1
@@ -112,6 +113,7 @@ class ThumbList(QListWidget):
     """Icon grid that drags real file URLs, so it behaves like Explorer."""
 
     backRequested = Signal()
+    dragFailed = Signal(str)  # a drag ended without landing anywhere: explain why
 
     def keyPressEvent(self, e) -> None:
         if e.key() == Qt.Key_Backspace or (e.key() == Qt.Key_Up and e.modifiers() & Qt.AltModifier):
@@ -145,7 +147,18 @@ class ThumbList(QListWidget):
         items = [i for i in self.selectedItems() if not i.data(DIR_ROLE)]
         if not items:
             return
-        self.build_drag(items).exec(Qt.CopyAction)  # never Move: files on disk must not be touched
+        from PySide6.QtCore import qVersion
+        from PySide6.QtGui import QGuiApplication
+        LOG.reset()
+        drag = self.build_drag(items)
+        LOG.write(f"start bucket drag: {len(items)} file(s) first={items[0].data(PATH_ROLE)!r} "
+                  f"pixmap={drag.pixmap().width()}x{drag.pixmap().height()} "
+                  f"hotspot=({drag.hotSpot().x()},{drag.hotSpot().y()}) qt={qVersion()} "
+                  f"platform={QGuiApplication.platformName()} dpr={self.devicePixelRatioF()}")
+        result = drag.exec(Qt.CopyAction)  # never Move: files on disk must not be touched
+        LOG.write(f"end bucket drag result={result} {LOG.summary()}")
+        if result == Qt.IgnoreAction and LOG.drops == 0:
+            self.dragFailed.emit(LOG.failure_message())
 
     def drag_pixmap(self, items) -> QPixmap:
         pix = items[0].icon().pixmap(QSize(theme.DRAG_IMAGE_MAX - 14, theme.DRAG_IMAGE_MAX - 14))
@@ -249,6 +262,7 @@ class MediaBucket(QWidget):
         self.list = ThumbList()
         self.list.itemActivated.connect(self._on_activated)
         self.list.backRequested.connect(self.go_up)
+        self.list.dragFailed.connect(lambda m: self.statusMessage.emit(m))
         self.empty_hint = QLabel("Pick a folder with Browse…, or drag a folder here from File Explorer.\n"
                                  "Then drag thumbnails up into the booth zones.\n"
                                  "Double-click a thumbnail to drop it into the selected zone.")

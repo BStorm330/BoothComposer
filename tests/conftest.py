@@ -87,3 +87,11 @@ def window(qapp, tmp_path):
     win.close()
     win.deleteLater()
     pump(qapp, 0.02)
+
+
+@pytest.fixture(autouse=True)
+def _drag_log_in_tmp(tmp_path, monkeypatch):
+    """Keep the drag diagnostics log out of the real %APPDATA% during tests."""
+    from booth.dragdiag import LOG
+    monkeypatch.setattr(LOG, "path", str(tmp_path / "drag_log.txt"))
+    LOG.reset()

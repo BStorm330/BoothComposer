@@ -1,0 +1,38 @@
+"""Real-pointer drag test, app side (run under an X server by test_real_drag.py)."""
+# Runs the real window on an X server; writes geometry for the driver, then reports results.
+import os, sys, json, tempfile, time
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, ROOT)
+OUT = sys.argv[1]
+S = sys.argv[2]
+from PySide6.QtCore import QSettings, QTimer, QPoint
+from PySide6.QtWidgets import QApplication
+app = QApplication(sys.argv[:1])
+from booth.theme import apply_dark_theme; apply_dark_theme(app)
+from booth.layout import default_layout
+from booth.mainwindow import MainWindow
+from booth.dragdiag import LOG
+LOG.path = os.path.join(OUT, "drag_log.txt")
+if os.path.exists(LOG.path): os.remove(LOG.path)
+w = MainWindow([default_layout()], [], S, settings=QSettings(tempfile.mktemp(suffix=".ini"), QSettings.IniFormat))
+w.setGeometry(0, 0, 1500, 900); w.show(); w.raise_(); w.activateWindow()
+def geometry():
+    lst = w.bucket.list
+    # first image item (skip the folder)
+    for i in range(lst.count()):
+        it = lst.item(i)
+        if it.text().startswith("drag_me"):
+            r = lst.visualItemRect(it)
+            src = lst.viewport().mapToGlobal(r.center())
+            break
+    zr = w.canvas._zone_rect(0).center().toPoint()
+    dst = w.canvas.mapToGlobal(zr)
+    json.dump({"src": [src.x(), src.y()], "dst": [dst.x(), dst.y()]}, open(os.path.join(OUT, "geom.json"), "w"))
+def report():
+    top = w.comp.top(0)
+    json.dump({"placed": os.path.basename(top.path) if top else None,
+               "status": w.statusBar().currentMessage()}, open(os.path.join(OUT, "result.json"), "w"))
+    app.quit()
+QTimer.singleShot(1500, geometry)
+QTimer.singleShot(9000, report)
+app.exec()

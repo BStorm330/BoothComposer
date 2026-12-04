@@ -163,6 +163,8 @@ class MainWindow(QMainWindow):
         # Less-used view options live here, out of the way.
         self.more_menu = QMenu(self)
         self.more_menu.addAction(self.act_cabinets)
+        self.more_menu.addSeparator()
+        self.more_menu.addAction("Open drag-and-drop log", self.open_drag_log)
         more = QToolButton()
         more.setText("⋯")
         more.setToolTip("More options")
@@ -343,6 +345,14 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(msg, ms)
 
     # ----------------------------------------------------------------- actions
+    def open_drag_log(self) -> None:
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        from .dragdiag import LOG
+        if not os.path.exists(LOG.path):
+            LOG.write("log opened (no drags recorded yet)")
+        QDesktopServices.openUrl(QUrl.fromLocalFile(LOG.path))
+
     def open_folder_in_bucket(self, folder: str) -> None:
         """A folder dropped on the zones opens in the media bucket."""
         if self.bucket.set_folder(folder):

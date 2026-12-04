@@ -162,13 +162,25 @@ python -m pytest tests
 ```
 
 `tests/test_review_findings.py` has one regression test per issue from the December 2026 review.
+`tests/test_real_drag.py` drags with a real mouse pointer under Xvfb. It needs Linux, `xvfb-run` and
+`pip install python-xlib`, and is skipped elsewhere.
 Each was checked by putting the bug back and watching its test fail.
+
+## Changes in 1.2.1
+
+* **Drag and drop into the zones works.** It failed in 1.1.1 and 1.2.0, both from the media
+  bucket and from File Explorer. Those drags enter the editor outside the zones, from below or
+  from the side, and the editor refused the drag at that point. Qt then stopped sending the
+  editor any updates for the rest of that drag, so it never noticed the pointer move over a zone.
+  The editor now accepts the drag when it enters and checks on each move whether a drop is
+  allowed there. A new test drags with a real mouse pointer through the system's drag-and-drop
+  (on Linux under a virtual display), from a thumbnail to a zone.
+* Drag diagnostics: when a drag doesn't land, the status bar says how far it got, and details go
+  to `%APPDATA%\BoothComposer\drag_log.txt`. Open it from **⋯ → Open drag-and-drop log**.
 
 ## Changes in 1.2.0
 
-* Dragging from the media bucket into the zones, and between zones, now works on Windows. The drag
-  image is now small and sits beside the pointer. Before, Qt showed it as a separate window under
-  the pointer, which caught the drop (seen over Remote Desktop and with large drag images).
+* Drag images are smaller and sit beside the pointer.
 * Drop a folder from File Explorer on the media bucket, or on the zones, to open it in the bucket.
 * The 3D booth preview no longer draws cabinet seams. The editor's cabinet grid moved to the ⋯ menu.
 

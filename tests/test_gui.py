@@ -105,3 +105,45 @@ def test_cabinet_grid_hidden_from_toolbar_and_preview(qapp, window):
     assert window.act_cabinets in window.actions()  # C shortcut still works
     assert window.mockup.view.seams is False
     assert inspect.signature(render_booth).parameters["seams"].default is False
+
+
+def test_drag_diagnostics_record_how_far_a_drag_got(qapp, window, tmp_path):
+    from booth.dragdiag import LOG
+    img = solid(tmp_path / "d.png", 30, 30, (9, 9, 9))
+    LOG.reset()
+    drop(qapp, window.canvas, [img], zone=1)
+    assert LOG.enters == 1 and LOG.accepted_moves >= 1 and LOG.drops == 1
+    text = open(LOG.path, encoding="utf-8").read()
+    assert "canvas dragEnter" in text and "isfile=True supported=True" in text and "canvas drop" in text
+    # A drag that never reaches the zones gets a clear explanation.
+    LOG.reset()
+    assert "never received" in LOG.failure_message()
+    # A refused drag (not an image) says why.
+    mime = QMimeData()
+    mime.setText("hello")
+    pos = window.canvas._zone_rect(0).center()
+    ev = QDragEnterEvent(QPointF(pos), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+    qapp.sendEvent(window.canvas, ev)
+    assert not ev.isAccepted() and LOG.refused == 1
+    assert "refused" in LOG.failure_message()
+
+
+def test_drag_entering_below_the_zones_is_still_accepted(qapp, window, tmp_path):
+    """Regression (1.1.1): bucket drags enter the canvas at its bottom edge, outside
+    the zones. Refusing that enter makes Qt drop all later move events."""
+    img = solid(tmp_path / "e.png", 30, 30, (9, 9, 9))
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(img)])
+    c = window.canvas
+    edge = QPointF(c.width() / 2, c.height() - 2)  # below the zones and the info row
+    assert c._drop_target_at(edge, Qt.NoModifier) is None
+    enter = QDragEnterEvent(edge, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+    qapp.sendEvent(c, enter)
+    assert enter.isAccepted()
+    move = QDragMoveEvent(edge, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+    qapp.sendEvent(c, move)
+    assert not move.isAccepted()  # no drop allowed right there…
+    inside = c._zone_rect(2).center()
+    move = QDragMoveEvent(QPointF(inside), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+    qapp.sendEvent(c, move)
+    assert move.isAccepted()      # …but allowed once over a zone

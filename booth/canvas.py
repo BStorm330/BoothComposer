@@ -11,6 +11,7 @@ from PySide6.QtGui import (QAction, QActionGroup, QBrush, QColor, QDesktopServic
 from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
 from . import theme
+from .dragdiag import LOG
 from .media import is_supported
 from .model import FIT_MODES, FIT_SHORT, FIT_STRETCH, Composition
 
@@ -26,6 +27,17 @@ def local_media_paths(mime: QMimeData) -> list[str]:
                 if os.path.isfile(path) and is_supported(path):
                     paths.append(path)
     return paths
+
+
+def describe_mime(mime: QMimeData) -> str:
+    """One line for the drag log: formats, URLs and whether each is usable."""
+    parts = [f"formats={list(mime.formats())[:6]}"]
+    for url in (mime.urls() if mime.hasUrls() else [])[:3]:
+        path = url.toLocalFile() if url.isLocalFile() else ""
+        parts.append(f"url={url.toString()!r} local={url.isLocalFile()} "
+                     f"isfile={os.path.isfile(path) if path else False} "
+                     f"supported={is_supported(path) if path else False}")
+    return " ".join(parts)
 
 
 def local_folders(mime: QMimeData) -> list[str]:
@@ -463,8 +475,15 @@ class ZoneCanvas(QWidget):
         return drag
 
     def _start_zone_drag(self, idx: int, zone: int) -> None:
+        LOG.reset()
+        drag = self.build_zone_drag(idx)
+        LOG.write(f"start zone drag from zone {zone} pixmap={drag.pixmap().width()}x{drag.pixmap().height()} "
+                  f"hotspot=({drag.hotSpot().x()},{drag.hotSpot().y()})")
         # Copy-only so dragging out to Explorer can never move/delete a file.
-        self.build_zone_drag(idx).exec(Qt.CopyAction)
+        result = drag.exec(Qt.CopyAction)
+        LOG.write(f"end zone drag result={result} {LOG.summary()}")
+        if result == Qt.IgnoreAction and LOG.drops == 0:
+            self.statusMessage.emit(LOG.failure_message())
         self._end_drag()
 
     # -------------------------------------------------------------- drag/drop
@@ -478,7 +497,14 @@ class ZoneCanvas(QWidget):
         return mime.hasFormat(ZONE_MIME) or bool(local_media_paths(mime)) or bool(local_folders(mime))
 
     def dragEnterEvent(self, e) -> None:
+        LOG.enters += 1
+        LOG.write(f"canvas dragEnter pos=({e.position().x():.0f},{e.position().y():.0f}) "
+                  f"size={self.width()}x{self.height()} source={type(e.source()).__name__ if e.source() else None} "
+                  f"actions={e.possibleActions()} {describe_mime(e.mimeData())}")
         if not self._accepts(e.mimeData()):
+            LOG.refused += 1
+            LOG.last_reason = "no usable image files or folders in the drag"
+            LOG.write("  -> refused: " + LOG.last_reason)
             self.statusMessage.emit("That can't go in a zone: drop image files (PNG, JPG…) or a folder")
             e.ignore()
             return
@@ -486,12 +512,21 @@ class ZoneCanvas(QWidget):
         self._dragging = not self._folder_drag
         self.update()  # show the drop bar highlight straight away
         self._update_drop(e)
+        # Always accept the *enter* when the content is usable, wherever the pointer
+        # is. Drags from the media bucket enter at the bottom edge, below the zones;
+        # refusing the enter there makes Qt stop sending move events for the whole
+        # drag, so the zones never see the pointer arrive (bug found in 1.1.1).
+        # Each move still decides whether a drop is allowed at that spot.
+        e.setDropAction(Qt.CopyAction)
+        e.accept()
 
     def dragMoveEvent(self, e) -> None:
         self._update_drop(e)
 
     def _update_drop(self, e) -> None:
+        LOG.moves += 1
         if self._folder_drag:
+            LOG.accepted_moves += 1
             e.setDropAction(Qt.CopyAction)
             e.accept()
             self.update()
@@ -500,9 +535,16 @@ class ZoneCanvas(QWidget):
         if target != self._drop_target:
             self._drop_target = target
             self.update()
+        if target != LOG.last_target or LOG.moves == 1:
+            ir = self._image_rect()
+            LOG.write(f"canvas dragMove pos=({e.position().x():.0f},{e.position().y():.0f}) "
+                      f"image=({ir.left():.0f},{ir.top():.0f} {ir.width():.0f}x{ir.height():.0f}) target={target}")
+            LOG.last_target = target
         if target is None:
+            LOG.last_reason = "pointer is outside the zones"
             e.ignore()
         else:
+            LOG.accepted_moves += 1
             e.setDropAction(Qt.CopyAction)
             e.accept()
 
@@ -516,6 +558,9 @@ class ZoneCanvas(QWidget):
         self.update()
 
     def dropEvent(self, e) -> None:
+        LOG.drops += 1
+        LOG.write(f"canvas drop pos=({e.position().x():.0f},{e.position().y():.0f}) "
+                  f"target={self._drop_target_at(e.position(), e.modifiers())}")
         mime = e.mimeData()
         if self._is_folder_drag(mime):
             self._end_drag()
