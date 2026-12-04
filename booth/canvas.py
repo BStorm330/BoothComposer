@@ -28,6 +28,15 @@ def local_media_paths(mime: QMimeData) -> list[str]:
     return paths
 
 
+def local_folders(mime: QMimeData) -> list[str]:
+    folders = []
+    if mime.hasUrls():
+        for url in mime.urls():
+            if url.isLocalFile() and os.path.isdir(url.toLocalFile()):
+                folders.append(os.path.normpath(url.toLocalFile()))
+    return folders
+
+
 def reveal_in_file_manager(path: str) -> None:
     if sys.platform == "win32":
         subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
@@ -40,6 +49,7 @@ class ZoneCanvas(QWidget):
     chooseImageRequested = Signal(int)       # zone: put an image in this zone only
     replaceImageRequested = Signal(int)      # placement index: new file, same settings
     statusMessage = Signal(str)
+    folderDropped = Signal(str)              # a folder was dropped: open it in the media bucket
 
     MARGIN = 16
     SPAN_BAND_H = 30
@@ -54,6 +64,7 @@ class ZoneCanvas(QWidget):
         self._selected = 1 if composition.layout.zone_count > 1 else 0
         self._drop_target: tuple[int, int] | None = None
         self._dragging = False
+        self._folder_drag = False
         self._press_pos: QPointF | None = None
         self._press_zone: int | None = None
         self.show_guides = True
@@ -233,6 +244,26 @@ class ZoneCanvas(QWidget):
             p.drawRoundedRect(pill, 8, 8)
             p.setPen(QColor("white"))
             p.drawText(pill, Qt.AlignCenter, label)
+
+        # Folder being dragged in: it opens in the media bucket, not a zone.
+        if self._folder_drag:
+            p.fillRect(ir, QColor(41, 182, 246, 45))
+            p.setPen(QPen(theme.ACCENT, 3, Qt.DashLine))
+            p.setBrush(Qt.NoBrush)
+            p.drawRect(ir.adjusted(1.5, 1.5, -1.5, -1.5))
+            f = QFont(base_font)
+            f.setBold(True)
+            f.setPointSizeF(base_font.pointSizeF() * 1.2)
+            p.setFont(f)
+            label = "Drop to open this folder in the media bucket"
+            fm = QFontMetrics(f)
+            tw = min(fm.horizontalAdvance(label) + 28, ir.width() - 20)
+            pill = QRectF(ir.center().x() - tw / 2, ir.center().y() - fm.height() / 2 - 8, tw, fm.height() + 16)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(6, 34, 47, 230))
+            p.drawRoundedRect(pill, 8, 8)
+            p.setPen(QColor("white"))
+            p.drawText(pill, Qt.AlignCenter, fm.elidedText(label, Qt.ElideRight, int(tw - 16)))
 
         # Outer frame.
         p.setPen(QPen(theme.BORDER, 1))
@@ -417,7 +448,7 @@ class ZoneCanvas(QWidget):
         if z is not None:
             self.chooseImageRequested.emit(z)
 
-    def _start_zone_drag(self, idx: int, zone: int) -> None:
+    def build_zone_drag(self, idx: int) -> QDrag:
         mime = QMimeData()
         mime.setData(ZONE_MIME, str(idx).encode())
         drag = QDrag(self)
@@ -425,29 +456,46 @@ class ZoneCanvas(QWidget):
         if not self._composite.isNull():
             pl = self.comp.placements[idx]
             src = self.layout_.span_rect(pl.first, pl.last)
-            thumb = self._composite.copy(src).scaled(140, 90, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            pix = QPixmap.fromImage(thumb)
-            drag.setPixmap(pix)
-            drag.setHotSpot(QPoint(pix.width() // 2, pix.height() // 2))
+            m = theme.DRAG_IMAGE_MAX
+            thumb = self._composite.copy(src).scaled(m, m, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            drag.setPixmap(QPixmap.fromImage(thumb))
+            drag.setHotSpot(theme.drag_hotspot())  # image beside the pointer, not under it
+        return drag
+
+    def _start_zone_drag(self, idx: int, zone: int) -> None:
         # Copy-only so dragging out to Explorer can never move/delete a file.
-        drag.exec(Qt.CopyAction)
+        self.build_zone_drag(idx).exec(Qt.CopyAction)
         self._end_drag()
 
     # -------------------------------------------------------------- drag/drop
+    @staticmethod
+    def _is_folder_drag(mime: QMimeData) -> bool:
+        """Only folders (no usable images): open the folder in the media bucket."""
+        return (not mime.hasFormat(ZONE_MIME) and not local_media_paths(mime)
+                and bool(local_folders(mime)))
+
     def _accepts(self, mime: QMimeData) -> bool:
-        return mime.hasFormat(ZONE_MIME) or bool(local_media_paths(mime))
+        return mime.hasFormat(ZONE_MIME) or bool(local_media_paths(mime)) or bool(local_folders(mime))
 
     def dragEnterEvent(self, e) -> None:
         if not self._accepts(e.mimeData()):
+            self.statusMessage.emit("That can't go in a zone: drop image files (PNG, JPG…) or a folder")
             e.ignore()
             return
-        self._dragging = True
+        self._folder_drag = self._is_folder_drag(e.mimeData())
+        self._dragging = not self._folder_drag
+        self.update()  # show the drop bar highlight straight away
         self._update_drop(e)
 
     def dragMoveEvent(self, e) -> None:
         self._update_drop(e)
 
     def _update_drop(self, e) -> None:
+        if self._folder_drag:
+            e.setDropAction(Qt.CopyAction)
+            e.accept()
+            self.update()
+            return
         target = self._drop_target_at(e.position(), e.modifiers())
         if target != self._drop_target:
             self._drop_target = target
@@ -463,12 +511,20 @@ class ZoneCanvas(QWidget):
 
     def _end_drag(self) -> None:
         self._dragging = False
+        self._folder_drag = False
         self._drop_target = None
         self.update()
 
     def dropEvent(self, e) -> None:
-        target = self._drop_target_at(e.position(), e.modifiers())
         mime = e.mimeData()
+        if self._is_folder_drag(mime):
+            self._end_drag()
+            folder = local_folders(mime)[0]
+            self.folderDropped.emit(folder)
+            e.setDropAction(Qt.CopyAction)
+            e.accept()
+            return
+        target = self._drop_target_at(e.position(), e.modifiers())
         self._end_drag()
         if target is None:
             e.ignore()

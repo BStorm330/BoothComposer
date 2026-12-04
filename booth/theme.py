@@ -67,6 +67,19 @@ QToolTip {{ background: {PANEL_2.name()}; color: {TEXT.name()}; border: 1px soli
 """
 
 
+# Drag images stay small and sit beside the pointer, never under it. On Windows
+# (Remote Desktop, touch, or images over 96 px) Qt shows the drag image as a
+# separate little window; if that window is under the pointer it swallows the
+# drop and no zone ever receives it.
+DRAG_IMAGE_MAX = 80
+DRAG_IMAGE_OFFSET = 16  # px right of and below the pointer
+
+
+def drag_hotspot():
+    from PySide6.QtCore import QPoint
+    return QPoint(-DRAG_IMAGE_OFFSET, -DRAG_IMAGE_OFFSET)
+
+
 def apply_dark_theme(app: QApplication) -> None:
     app.setStyle("Fusion")
     pal = QPalette()

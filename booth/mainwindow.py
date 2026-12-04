@@ -8,7 +8,7 @@ from datetime import datetime
 from PySide6.QtCore import QByteArray, QEvent, QFileSystemWatcher, QSettings, QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QGuiApplication, QIcon, QImage, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (QColorDialog, QComboBox, QFileDialog, QFrame, QLabel, QMainWindow,
-                               QMessageBox, QSizePolicy, QSplitter, QToolBar, QToolButton,
+                               QMenu, QMessageBox, QSizePolicy, QSplitter, QToolBar, QToolButton,
                                QVBoxLayout, QWidget)
 
 from . import __version__, theme
@@ -74,6 +74,7 @@ class MainWindow(QMainWindow):
         self.canvas = ZoneCanvas(self.comp)
         self.canvas.chooseImageRequested.connect(self.choose_image_for_zone)
         self.canvas.replaceImageRequested.connect(self.replace_placement_image)
+        self.canvas.folderDropped.connect(self.open_folder_in_bucket)
         self.canvas.statusMessage.connect(self.flash)
         self.canvas.zoneSelected.connect(lambda _z: self._update_status())
         self.mockup = MockupPanel(self.booth)
@@ -148,7 +149,7 @@ class MainWindow(QMainWindow):
             f"Show {self.booth.cabinet_w}×{self.booth.cabinet_h} px cabinet seams (C)")
         self.act_cabinets.setShortcut(QKeySequence("C"))
         self.act_cabinets.toggled.connect(self.canvas.set_show_cabinets)
-        tb.addAction(self.act_cabinets)
+        self.addAction(self.act_cabinets)  # keeps the C shortcut working; lives in the ⋯ menu
         self.act_preview = QAction("Booth preview", self, checkable=True, checked=True)
         self.act_preview.setToolTip("Show the 3D booth preview (P)")
         self.act_preview.setShortcut(QKeySequence("P"))
@@ -158,6 +159,18 @@ class MainWindow(QMainWindow):
 
         self.act_clear = QAction("Clear all", self, triggered=self.clear_all)
         tb.addAction(self.act_clear)
+
+        # Less-used view options live here, out of the way.
+        self.more_menu = QMenu(self)
+        self.more_menu.addAction(self.act_cabinets)
+        more = QToolButton()
+        more.setText("⋯")
+        more.setToolTip("More options")
+        more.setPopupMode(QToolButton.InstantPopup)
+        more.setMenu(self.more_menu)
+        more.setStyleSheet("QToolButton::menu-indicator { image: none; width: 0; }")
+        self.more_btn = more
+        tb.addWidget(more)
 
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
@@ -330,6 +343,11 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(msg, ms)
 
     # ----------------------------------------------------------------- actions
+    def open_folder_in_bucket(self, folder: str) -> None:
+        """A folder dropped on the zones opens in the media bucket."""
+        if self.bucket.set_folder(folder):
+            self.flash(f"Opened {folder} in the media bucket")
+
     def place_in_selected(self, path: str) -> None:
         """Bucket double-click: a new image in the selected zone, using New drops."""
         z = self.canvas.selected_zone

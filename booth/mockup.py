@@ -40,7 +40,7 @@ class _Face:
 
 def render_booth(p: QPainter, rect: QRectF, layout: BoothLayout, composite: QImage,
                  yaw_deg: float, pitch_deg: float, zoom: float = 1.0, *,
-                 seams: bool = True, draw_background: bool = True) -> None:
+                 seams: bool = False, draw_background: bool = True) -> None:
     """Draw the booth into ``rect`` on painter ``p``."""
     p.save()
     p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
@@ -192,7 +192,7 @@ class BoothMockup(QWidget):
         self._composite = QImage()
         self.yaw, self.pitch = DEFAULT_VIEW
         self.zoom = 1.0
-        self.seams = True
+        self.seams = False  # show the image only; cabinet seams are an editor-only option
         self._last = None
         self._spin = QTimer(self, interval=33)
         self._spin.timeout.connect(self._tick)

@@ -46,3 +46,62 @@ def test_smoke_test_passes(qapp, tmp_path):
     log = tmp_path / "smoke.log"
     assert run_smoke_test(str(log)) == 0, log.read_text()
     assert "RESULT: PASS" in log.read_text()
+
+
+# --- Drag images must never sit under the pointer (Windows drop bug, Dec 2026) ---
+def test_drag_images_are_small_and_beside_the_pointer(qapp, window, tmp_path):
+    from booth.theme import DRAG_IMAGE_MAX
+    for n in range(3):
+        solid(tmp_path / f"t{n}.png", 400, 300, (200, 50 * n, 0))
+    window.bucket.set_folder(str(tmp_path))
+    pump(qapp, 0.5)  # thumbnails
+    lst = window.bucket.list
+    items = [lst.item(i) for i in range(lst.count())]
+    for chosen in (items[:1], items):  # one file, and several with a count badge
+        drag = lst.build_drag(chosen)
+        pix = drag.pixmap()
+        assert max(pix.width(), pix.height()) <= DRAG_IMAGE_MAX
+        hs = drag.hotSpot()
+        # pointer is outside the image (above-left of it), so the image can't catch the drop
+        assert hs.x() < 0 and hs.y() < 0
+        assert [u.toLocalFile() for u in drag.mimeData().urls()]
+    window.comp.place(str(tmp_path / "t0.png"), 0, 2)
+    drag = window.canvas.build_zone_drag(0)
+    assert max(drag.pixmap().width(), drag.pixmap().height()) <= DRAG_IMAGE_MAX
+    assert drag.hotSpot().x() < 0 and drag.hotSpot().y() < 0
+
+
+def _folder_drop(qapp, widget, folder, pos):
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(folder))])
+    actions = Qt.CopyAction | Qt.MoveAction
+    enter = QDragEnterEvent(QPointF(pos), actions, mime, Qt.LeftButton, Qt.NoModifier)
+    qapp.sendEvent(widget, enter)
+    assert enter.isAccepted() and enter.dropAction() == Qt.CopyAction
+    qapp.sendEvent(widget, QDropEvent(QPointF(pos), actions, mime, Qt.LeftButton, Qt.NoModifier))
+    pump(qapp, 0.05)
+
+
+def test_folder_dropped_on_bucket_or_zones_opens_in_bucket(qapp, window, tmp_path):
+    a = tmp_path / "show_a"
+    b = tmp_path / "show_b"
+    a.mkdir()
+    b.mkdir()
+    solid(a / "x.png", 20, 20, (1, 2, 3))
+    _folder_drop(qapp, window.bucket, a, window.bucket.rect().center())
+    assert window.bucket.folder == os.path.normpath(str(a))
+    assert window.bucket.list.count() == 1
+    _folder_drop(qapp, window.canvas, b, window.canvas._zone_rect(1).center())
+    assert window.bucket.folder == os.path.normpath(str(b))
+    assert not window.comp.placements  # a folder never lands in a zone
+
+
+def test_cabinet_grid_hidden_from_toolbar_and_preview(qapp, window):
+    from booth.mockup import BoothMockup, render_booth
+    import inspect
+    toolbar_texts = [a.text() for a in window.toolbar.actions()]
+    assert "Cabinet grid" not in toolbar_texts
+    assert window.act_cabinets in window.more_menu.actions()
+    assert window.act_cabinets in window.actions()  # C shortcut still works
+    assert window.mockup.view.seams is False
+    assert inspect.signature(render_booth).parameters["seams"].default is False

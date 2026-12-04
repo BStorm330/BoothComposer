@@ -145,14 +145,20 @@ class ThumbList(QListWidget):
         items = [i for i in self.selectedItems() if not i.data(DIR_ROLE)]
         if not items:
             return
-        drag = QDrag(self)
-        drag.setMimeData(self.mimeData(items))
-        pix = items[0].icon().pixmap(QSize(110, 110))
+        self.build_drag(items).exec(Qt.CopyAction)  # never Move: files on disk must not be touched
+
+    def drag_pixmap(self, items) -> QPixmap:
+        pix = items[0].icon().pixmap(QSize(theme.DRAG_IMAGE_MAX - 14, theme.DRAG_IMAGE_MAX - 14))
         if len(items) > 1:
             pix = self._stack_badge(pix, len(items))
-        drag.setPixmap(pix)
-        drag.setHotSpot(QPoint(pix.width() // 2, pix.height() // 2))
-        drag.exec(Qt.CopyAction)  # never Move: files on disk must not be touched
+        return pix
+
+    def build_drag(self, items) -> QDrag:
+        drag = QDrag(self)
+        drag.setMimeData(self.mimeData(items))
+        drag.setPixmap(self.drag_pixmap(items))
+        drag.setHotSpot(theme.drag_hotspot())  # image beside the pointer, not under it
+        return drag
 
     @staticmethod
     def _stack_badge(pix: QPixmap, n: int) -> QPixmap:
@@ -163,13 +169,13 @@ class ThumbList(QListWidget):
         p.drawPixmap(0, 14, pix)
         p.setPen(Qt.NoPen)
         p.setBrush(theme.ACCENT_DARK)
-        p.drawEllipse(out.width() - 30, 0, 30, 30)
+        p.drawEllipse(out.width() - 24, 0, 24, 24)
         p.setPen(QColor("white"))
         f = QFont()
         f.setBold(True)
-        f.setPixelSize(14)
+        f.setPixelSize(12)
         p.setFont(f)
-        p.drawText(out.width() - 30, 0, 30, 30, Qt.AlignCenter, str(n))
+        p.drawText(out.width() - 24, 0, 24, 24, Qt.AlignCenter, str(n))
         p.end()
         return out
 
@@ -243,7 +249,8 @@ class MediaBucket(QWidget):
         self.list = ThumbList()
         self.list.itemActivated.connect(self._on_activated)
         self.list.backRequested.connect(self.go_up)
-        self.empty_hint = QLabel("Pick a folder with Browse… — then drag thumbnails up into the booth zones.\n"
+        self.empty_hint = QLabel("Pick a folder with Browse…, or drag a folder here from File Explorer.\n"
+                                 "Then drag thumbnails up into the booth zones.\n"
                                  "Double-click a thumbnail to drop it into the selected zone.")
         self.empty_hint.setAlignment(Qt.AlignCenter)
         self.empty_hint.setObjectName("dim")
@@ -254,6 +261,7 @@ class MediaBucket(QWidget):
         lay.addLayout(top)
         lay.addWidget(self.list, 1)
         lay.addWidget(self.empty_hint)
+        self.setAcceptDrops(True)  # drop a folder from File Explorer to open it
         self._apply_icon_size(self.size_slider.value())
         self._update_hint()
 
@@ -413,3 +421,52 @@ class MediaBucket(QWidget):
             self.set_folder(path)
         else:
             self.imageActivated.emit(path)
+
+    # ------------------------------------------------------------ drag/drop
+    def _dropped_folder(self, e) -> str | None:
+        if e.source() is self.list:  # a thumbnail dragged back onto its own list
+            return None
+        mime = e.mimeData()
+        if not mime.hasUrls():
+            return None
+        for url in mime.urls():
+            if url.isLocalFile() and os.path.isdir(url.toLocalFile()):
+                return os.path.normpath(url.toLocalFile())
+        return None
+
+    def _set_drop_highlight(self, on: bool) -> None:
+        self.list.setStyleSheet(
+            f"QListWidget {{ border: 2px dashed {theme.ACCENT.name()}; background: #10242f; }}" if on else "")
+        if on:
+            self.count_label.setText("Drop to open this folder")
+        elif self._folder:
+            self.refresh()
+
+    def dragEnterEvent(self, e) -> None:
+        if self._dropped_folder(e):
+            e.setDropAction(Qt.CopyAction)
+            e.accept()
+            self._set_drop_highlight(True)
+        else:
+            e.ignore()
+
+    def dragMoveEvent(self, e) -> None:
+        if self._dropped_folder(e):
+            e.setDropAction(Qt.CopyAction)
+            e.accept()
+        else:
+            e.ignore()
+
+    def dragLeaveEvent(self, _e) -> None:
+        self._set_drop_highlight(False)
+
+    def dropEvent(self, e) -> None:
+        folder = self._dropped_folder(e)
+        self.list.setStyleSheet("")
+        if not folder:
+            e.ignore()
+            return
+        e.setDropAction(Qt.CopyAction)
+        e.accept()
+        if self.set_folder(folder):
+            self.statusMessage.emit(f"Opened {folder}")

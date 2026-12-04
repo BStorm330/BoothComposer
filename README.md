@@ -35,7 +35,8 @@ next to it if you customise zones.
 
 ## Using it
 
-1. **Media bucket (bottom).** Click **Browse…** (Ctrl+O) and pick a folder. Double-click
+1. **Media bucket (bottom).** Click **Browse…** (Ctrl+O) and pick a folder, or drag a folder in
+   from File Explorer. Dropping a folder on the zones opens it here too. Double-click
    subfolders to go in, and use **↑ Up** or Backspace to go back. You can also paste a path. The
    bucket refreshes when files change and highlights images already in use.
 2. **Fill the zones.** Drag thumbnails, or files straight from Explorer, onto a zone. Images
@@ -81,8 +82,9 @@ next to it if you customise zones.
    Edit a placed file in Photoshop and save, and the app picks up the change. It re-checks on
    every export, when the window regains focus and when you refresh the bucket.
 
-Toolbar toggles: **Guides** (G) shows zone lines and labels, **Cabinet grid** (C) shows cabinet
-seams, and **Booth preview** (P) shows or hides the 3D panel.
+Toolbar toggles: **Guides** (G) shows zone lines and labels, and **Booth preview** (P) shows or
+hides the 3D panel. The 3D preview shows the image only. Cabinet seam lines, which are rarely
+needed, are under **⋯ → Cabinet grid** (or press C) and appear in the editor only.
 
 ### Orientation assumption
 
@@ -161,6 +163,14 @@ python -m pytest tests
 
 `tests/test_review_findings.py` has one regression test per issue from the December 2026 review.
 Each was checked by putting the bug back and watching its test fail.
+
+## Changes in 1.2.0
+
+* Dragging from the media bucket into the zones, and between zones, now works on Windows. The drag
+  image is now small and sits beside the pointer. Before, Qt showed it as a separate window under
+  the pointer, which caught the drop (seen over Remote Desktop and with large drag images).
+* Drop a folder from File Explorer on the media bucket, or on the zones, to open it in the bucket.
+* The 3D booth preview no longer draws cabinet seams. The editor's cabinet grid moved to the ⋯ menu.
 
 ## Changes in 1.1.1
 
