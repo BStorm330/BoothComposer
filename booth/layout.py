@@ -193,6 +193,45 @@ class BoothLayout:
             r = r.united(self.zones[i].rect)
         return r
 
+    def seam_target(self, side: str, y: float) -> tuple[int, int] | None:
+        """Wrap pads on a closed shape. "right" is just past the right edge of the
+        file (the start, continuing round); "left" is just before the left edge.
+        Returns (zone, shift) where shift places that zone on the surface next to
+        the edge the pointer came from."""
+        if not self.closed:
+            return None
+        sx = self.width + 0.5 if side == "right" else -0.5
+        for i, z in enumerate(self.zones):
+            for shift in (-self.width, 0, self.width):
+                if z.x + shift <= sx < z.x + shift + z.width and z.y <= y < z.y + z.height:
+                    return i, shift
+        return None
+
+    def sweep_span(self, anchor: int, current: int, shift: int = 0) -> tuple[int, ...]:
+        """Zones an image covers when you Shift-drag from ``anchor`` to ``current``.
+
+        The smallest group that forms one rectangle and holds both. ``shift``
+        says where ``current`` sits on the surface (non-zero when the pointer
+        reached it through a wrap pad, i.e. across the seam).
+        """
+        if anchor == current and shift == 0:
+            return (anchor,)
+        a = self.zones[anchor].rect
+        c = self.zones[current].rect.translated(shift, 0)
+        best = None
+        shifts = (-self.width, 0, self.width) if self.closed else (0,)
+        for opt in self.span_options(anchor):
+            if current not in opt.zones:
+                continue
+            for k in shifts:
+                box = opt.rect.translated(k, 0)
+                if box.contains(a) and box.contains(c):
+                    score = (box.width() * box.height(), len(opt.zones))
+                    if best is None or score < best[0]:
+                        best = (score, opt.zones)
+                    break
+        return best[1] if best else self.all_zones
+
     def span_rect(self, first: int, last: int) -> QRect:  # compatibility helper
         return self.surface_rect(range(first, last + 1))
 
@@ -333,8 +372,10 @@ def corner_halves_layout() -> BoothLayout:
 
 
 def builtin_layouts() -> list[BoothLayout]:
-    return [default_layout(), column_layout(), column_pairs_layout(0), column_pairs_layout(1),
-            corner_layout(), corner_halves_layout()]
+    # Pairs of column sides are made by Shift-sweeping across zones, so the
+    # "Column, sides 1+2 / 3+4" style layouts aren't built in any more
+    # (column_pairs_layout still shows how to define one in layouts.json).
+    return [default_layout(), column_layout(), corner_layout(), corner_halves_layout()]
 
 
 # ----------------------------------------------------------------- JSON

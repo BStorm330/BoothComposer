@@ -43,3 +43,26 @@ def test_real_pointer_drag_from_bucket_lands_in_zone(tmp_path, layout_name, zone
     result = json.loads(result_file.read_text())
     log = (out / "drag_log.txt").read_text() if (out / "drag_log.txt").exists() else ""
     assert result["placed"] == "drag_me.png", f"{result}\n{log}"
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("xvfb-run"),
+                    reason="needs Linux with xvfb-run")
+def test_real_pointer_shift_sweep_across_the_column_seam(tmp_path):
+    """Real drag holding the real Shift key: side 3 -> side 4 -> right wrap pad."""
+    pytest.importorskip("Xlib")
+    media = tmp_path / "media"
+    media.mkdir()
+    solid(media / "drag_me.png", 600, 300, (0, 150, 220))
+    out = tmp_path / "out"
+    out.mkdir()
+    app = os.path.join(HERE, "realdrag", "app_side.py")
+    driver = os.path.join(HERE, "realdrag", "driver.py")
+    env = {k: v for k, v in os.environ.items() if k != "QT_QPA_PLATFORM"}
+    script = (f'"{sys.executable}" "{app}" "{out}" "{media}" "Column (4 sides)" 0 "2,3,pad:right" & APP=$!; '
+              f'"{sys.executable}" "{driver}" "{out}"; wait $APP')
+    subprocess.run(["xvfb-run", "-a", "-s", "-screen 0 1600x1000x24", "bash", "-c", script],
+                   env=env, timeout=90, capture_output=True)
+    result = json.loads((out / "result.json").read_text())
+    log = (out / "drag_log.txt").read_text() if (out / "drag_log.txt").exists() else ""
+    assert result["placed"] == "drag_me.png" and result["zones"] == [0, 2, 3], f"{result}\n{log}"
+

@@ -13,8 +13,6 @@ Pick the shape from the **Layout** dropdown in the toolbar:
 |---|---|---|
 | **DJ Booth** | 960 × 384 | Left side 192 · Front 576 · Right side 192 |
 | **Column (4 sides)** | 1280 × 960 | Side 1 · Side 2 · Side 3 · Side 4, each 320 × 960 |
-| **Column, sides 1+2 / 3+4** | 1280 × 960 | two zones, each across two sides (640 × 960) |
-| **Column, sides 2+3 / 4+1** | 1280 × 960 | the other pairing. *Sides 4+1* wraps from the right edge of the file to the left |
 | **Corner (2 sides)** | 640 × 1920 | Side 1 · Side 2, each 320 × 1920 (outside corner) |
 | **Corner, top/bottom halves** | 640 × 1920 | four 320 × 960 quarters: Side 1/2 top, Side 1/2 bottom |
 
@@ -58,13 +56,25 @@ next to it if you customise zones.
      already has its own image, this replaces the file and keeps its fit and flip.
    * Drops always use the **New drops** setting in the toolbar. Only **Replace image…** keeps an
      image's previous fit and flip.
-3. **Span / wrap.** Drop on the **"Drop here to wrap…" bar** above the canvas, or hold **Shift**
-   while dropping, to stretch one image across every zone. Right-click → **Span across** lists
-   every other combination for that zone: *Left side + Front* on the booth; any run of
-   neighbouring sides on the column, including *Side 4 + Side 1* across the seam; on the corner
-   halves, *Top: Side 1 + Side 2* (across the corner) or *Side 1, full height*. A wrap can stay underneath while you drop
-   something else on the front. Transparent artwork (a PNG logo, say) keeps the wrap visible
-   behind it.
+3. **One image across several zones.**
+   * **All zones:** drop on the **"Drop here for all zones" bar** above the image.
+   * **Shift-sweep:** while dragging, hold **Shift** over the first zone and sweep to the last.
+     The image will cover everything from the zone where you pressed Shift to the zone under the
+     pointer, always as one rectangle, and the highlight shows exactly what it will fill.
+     Sweeping back shrinks it, and letting go of Shift goes back to a single zone. You can press
+     Shift mid-drag. On the corner halves, top-left to bottom-right fills all four quarters, and
+     top to bottom on one side makes it full height.
+   * **Across the column's seam:** the column has a slim **wrap pad** at each end. The right pad
+     stands for side 1 (where the file starts again) and the left pad for side 4. Sweep from side
+     3 through side 4 onto the right pad for *Side 3 + Side 4 + Side 1*, or from side 2 onto the
+     left pad for *Side 4 + Side 1 + Side 2*. Without Shift, dropping on a pad fills that one side.
+   * **Right-click → Span across** lists every combination for a zone, if you'd rather pick
+     from a menu.
+   * A wrap can stay underneath while you drop something else on one zone. Transparent artwork
+     (a PNG logo, say) keeps the wrap visible behind it.
+
+   ![Shift-sweeping across the column's seam](docs/sweep.png)
+
 4. **Per-zone options (right-click a zone).**
    * **Stretch to zone**: distorts the image to fill the zone exactly (default).
    * **Crop to fill**: keeps proportions and trims the edges.
@@ -80,6 +90,7 @@ next to it if you customise zones.
    *New drops* in the toolbar sets the mode for future drops. **Apply to all** changes every
    placed image.
 5. **Rearrange.** Drag one zone onto another to **swap** them. Hold **Ctrl** to **copy** instead.
+   Shift-sweep a placed image across zones to **stretch** it; it keeps its fit and flip.
    **Delete** clears the selected zone only. On a wrap, that removes the wrap from that zone and
    leaves the others alone. The status bar says exactly what happened. **Undo/Redo** (Ctrl+Z /
    Ctrl+Y) covers everything.
@@ -131,7 +142,7 @@ name as a built-in one replaces it.
 {
   "layouts": [
     {
-      "name": "Column, sides 2+3 / 4+1",
+      "name": "Column pairs (custom example)",
       "width": 1280, "height": 960,
       "cabinet": [320, 320],
       "faces": [
@@ -200,6 +211,16 @@ python -m pytest tests
 `tests/test_real_drag.py` drags with a real mouse pointer under Xvfb. It needs Linux, `xvfb-run` and
 `pip install python-xlib`, and is skipped elsewhere.
 Each was checked by putting the bug back and watching its test fail.
+
+## Changes in 1.4.0
+
+* **Shift-sweep:** hold Shift while dragging and sweep across zones to stretch one image over
+  them, with a live highlight. It works on every shape, and on the column it crosses the seam
+  using the new wrap pads at each end.
+* Shift on its own no longer means "all zones". Use the bar above the image for that.
+* Removed the *Column, sides 1+2 / 3+4* and *Column, sides 2+3 / 4+1* layouts, since sweeping
+  covers them. Custom layouts with wrapping zones still work in `layouts.json`.
+* New tests, including a real-mouse drag that holds the real Shift key across the column's seam.
 
 ## Changes in 1.3.0
 

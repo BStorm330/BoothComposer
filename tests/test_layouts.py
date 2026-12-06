@@ -27,11 +27,10 @@ def boxes(lay, zone):
 def test_builtin_layouts():
     names = [(l.name, l.width, l.height, l.zone_count) for l in builtin_layouts()]
     assert names == [("DJ Booth", 960, 384, 3), ("Column (4 sides)", 1280, 960, 4),
-                     ("Column, sides 1+2 / 3+4", 1280, 960, 2), ("Column, sides 2+3 / 4+1", 1280, 960, 2),
                      ("Corner (2 sides)", 640, 1920, 2), ("Corner, top/bottom halves", 640, 1920, 4)]
     assert column_layout().closed and not corner_layout().closed and not default_layout().closed
     assert corner_layout().portrait and not column_layout().portrait
-    for lay in builtin_layouts():
+    for lay in builtin_layouts() + [column_pairs_layout(0), column_pairs_layout(1)]:
         assert layout_from_dict(layout_to_dict(lay)) == lay
 
 
@@ -149,7 +148,7 @@ def test_json_legacy_and_new_schema(tmp_path, monkeypatch):
     path.write_text(json.dumps({"layouts": [legacy, pairs, rows]}))
     monkeypatch.setattr(layout_mod, "layout_file_candidates", lambda: [str(path)])
     layouts, warnings = load_layouts()
-    assert not warnings and len(layouts) == 9
+    assert not warnings and len(layouts) == 7
 
 
 @pytest.mark.parametrize("bad, why", [
@@ -189,7 +188,7 @@ def all_window(qapp, tmp_path, monkeypatch):
 
 def test_switching_shapes_rearranges_window(qapp, all_window):
     w = all_window
-    assert hasattr(w, "layout_combo") and w.layout_combo.count() == 6
+    assert hasattr(w, "layout_combo") and w.layout_combo.count() == 4
     assert w._portrait is False
     _switch(w, "Corner, top/bottom halves")
     pump(qapp, 0.05)
@@ -227,17 +226,102 @@ def test_drops_and_menus_on_new_shapes(qapp, all_window, tmp_path):
     assert "Bottom: Side 1 + Side 2" in texts and "Side 2, full height" in texts
     _drop(qapp, c, img, QPointF(c._span_band_rect().center()))
     assert w.comp.top(0).zones == (0, 1, 2, 3)
-    _switch(w, "Column, sides 2+3 / 4+1")
-    pump(qapp, 0.05)
-    c = w.canvas
-    left_piece = min(c._zone_rects(1), key=lambda r: r.left())  # the Side 1 half of "Sides 4+1"
-    _drop(qapp, c, img, QPointF(left_piece.center()))
-    assert w.comp.top(1) is not None
-    out = w.output_image()
-    assert out.size() == QSize(1280, 960)
-    assert near(px(out, 5, 5), (200, 10, 10)) and near(px(out, 1275, 5), (200, 10, 10))
     _switch(w, "Column (4 sides)")
     pump(qapp, 0.05)
     w.comp.place(img, 0)
     texts = [x.text() for a in w.canvas.build_context_menu(0).actions() if a.menu() for x in a.menu().actions()]
     assert "Side 4 + Side 1" in texts and "Side 1 + Side 2" in texts
+
+
+# ------------------------------------------------------------------ Shift-sweep
+def test_sweep_rule():
+    col = column_layout()
+    W = col.width
+    assert col.seam_target("right", 10) == (0, W) and col.seam_target("left", 10) == (3, -W)
+    assert col.sweep_span(2, 2) == (2,)
+    assert col.sweep_span(3, 0, W) == (0, 3)            # side 4 -> right pad = 4+1
+    assert col.sweep_span(3, 0) == (0, 1, 2, 3)         # side 4 -> side 1 the long way
+    assert col.sweep_span(2, 0, W) == (0, 2, 3)         # side 3 -> right pad = 3+4+1
+    assert col.sweep_span(1, 3, -W) == (0, 1, 3)        # side 2 -> left pad = 4+1+2
+    assert col.sweep_span(0, 0, W) == (0, 1, 2, 3)      # all the way round = everything
+    booth = default_layout()
+    assert booth.sweep_span(0, 2) == (0, 1, 2) and booth.sweep_span(2, 1) == (1, 2)
+    assert booth.seam_target("right", 5) is None        # open shapes have no pads
+    halves_ = corner_halves_layout()
+    assert halves_.sweep_span(0, 3) == (0, 1, 2, 3)     # diagonal fills the rectangle
+    assert halves_.sweep_span(2, 3) == (2, 3) and halves_.sweep_span(1, 3) == (1, 3)
+    pairs = column_pairs_layout(1)                       # custom layout with a wrapping zone
+    assert pairs.seam_target("right", 5) == (1, 0)
+
+
+def _sweep_events(qapp, canvas, path, points, final_mods=None):
+    """Drag-enter at points[0], move through (pos, mods) pairs, drop at the last."""
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(path)])
+    first = points[0][0]
+    qapp.sendEvent(canvas, QDragEnterEvent(QPointF(first), Qt.CopyAction, mime, Qt.LeftButton, points[0][1]))
+    for pos, mods in points:
+        qapp.sendEvent(canvas, QDragMoveEvent(QPointF(pos), Qt.CopyAction, mime, Qt.LeftButton, mods))
+    return mime
+
+
+def test_shift_sweep_on_the_column(qapp, all_window, tmp_path):
+    w = all_window
+    _switch(w, "Column (4 sides)")
+    pump(qapp, 0.05)
+    c = w.canvas
+    h = halves(tmp_path / "h.png")
+    S, N = Qt.ShiftModifier, Qt.NoModifier
+    z = lambda i: c._zone_rect(i).center()
+    pad = c._pad_rect("right").center()
+    # side 3 -> side 4 -> right pad with Shift: 3+4+1, shown live
+    mime = _sweep_events(qapp, c, h, [(z(2), S), (z(3), S), (pad, S)])
+    assert c._drop_target == (0, 2, 3)
+    # back off the pad: shrinks to 3+4
+    qapp.sendEvent(c, QDragMoveEvent(QPointF(z(3)), Qt.CopyAction, mime, Qt.LeftButton, S))
+    assert c._drop_target == (2, 3)
+    qapp.sendEvent(c, QDragMoveEvent(QPointF(pad), Qt.CopyAction, mime, Qt.LeftButton, S))
+    qapp.sendEvent(c, QDropEvent(QPointF(pad), Qt.CopyAction, mime, Qt.LeftButton, S))
+    pump(qapp, 0.02)
+    pl = w.comp.top(0)
+    assert pl.zones == (0, 2, 3) and w.comp.top(1) is None
+    img = w.output_image()
+    # the image runs side 3 -> side 4 -> side 1: its left (white) half starts on side 3,
+    # its right (black) part ends on side 1 at the start of the file
+    assert near(px(img, 650, 10), (255, 255, 255)) and near(px(img, 300, 10), (0, 0, 0))
+    assert "Stretched" in w.statusBar().currentMessage()
+    w.comp.clear_all()
+    # Shift pressed mid-drag: the sweep starts where Shift went down (side 2)
+    mime = _sweep_events(qapp, c, h, [(z(0), N), (z(1), S), (z(2), S)])
+    assert c._drop_target == (1, 2)
+    # let go of Shift: back to a single zone
+    qapp.sendEvent(c, QDragMoveEvent(QPointF(z(2)), Qt.CopyAction, mime, Qt.LeftButton, N))
+    assert c._drop_target == (2,)
+    c._end_drag()
+    # a wrap pad without Shift is the zone across the seam
+    mime = _sweep_events(qapp, c, h, [(pad, N)])
+    assert c._drop_target == (0,)
+    c._end_drag()
+
+
+def test_shift_sweep_on_open_shapes(qapp, all_window, tmp_path):
+    w = all_window
+    S = Qt.ShiftModifier
+    img = solid(tmp_path / "s.png", 20, 20, (10, 200, 10))
+    _switch(w, "Corner, top/bottom halves")
+    pump(qapp, 0.05)
+    c = w.canvas
+    assert c._pad_at(QPointF(c._image_rect().right() + 20, c._image_rect().center().y())) is None
+    mime = _sweep_events(qapp, c, img, [(c._zone_rect(0).center(), S), (c._zone_rect(3).center(), S)])
+    assert c._drop_target == (0, 1, 2, 3)
+    qapp.sendEvent(c, QDragMoveEvent(QPointF(c._zone_rect(2).center()), Qt.CopyAction, mime, Qt.LeftButton, S))
+    assert c._drop_target == (0, 2)  # full-height side 1
+    c._end_drag()
+    _switch(w, "DJ Booth")
+    pump(qapp, 0.05)
+    c = w.canvas
+    mime = _sweep_events(qapp, c, img, [(c._zone_rect(2).center(), S), (c._zone_rect(1).center(), S)])
+    qapp.sendEvent(c, QDropEvent(QPointF(c._zone_rect(1).center()), Qt.CopyAction, mime, Qt.LeftButton, S))
+    pump(qapp, 0.02)
+    assert w.comp.top(1).zones == (1, 2) and w.comp.top(0) is None
+

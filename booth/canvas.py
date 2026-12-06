@@ -67,6 +67,8 @@ class ZoneCanvas(QWidget):
     SPAN_BAND_H = 30
     GAP = 8
     INFO_H = 42
+    PAD_W = 34   # wrap pads at each end of a closed shape (column)
+    PAD_GAP = 6
 
     def __init__(self, composition: Composition, parent: QWidget | None = None):
         super().__init__(parent)
@@ -75,6 +77,8 @@ class ZoneCanvas(QWidget):
         self._composite = QImage()
         self._selected = 1 if composition.layout.zone_count > 1 else 0
         self._drop_target: tuple[int, ...] | None = None
+        self._sweep_anchor: int | None = None   # zone under the pointer when Shift went down
+        self._sweep_pad: str | None = None      # "left"/"right" pad the pointer is on
         self._dragging = False
         self._folder_drag = False
         self._press_pos: QPointF | None = None
@@ -134,9 +138,25 @@ class ZoneCanvas(QWidget):
         layouts split into rows label each zone inside it instead)."""
         return self.INFO_H if self.layout_.single_row else 6
 
+    def _pad_space(self) -> float:
+        return self.PAD_W + self.PAD_GAP if self.layout_.closed else 0
+
+    def _pad_rect(self, side: str) -> QRectF:
+        ir = self._image_rect()
+        x = ir.right() + self.PAD_GAP if side == "right" else ir.left() - self.PAD_GAP - self.PAD_W
+        return QRectF(x, ir.top(), self.PAD_W, ir.height())
+
+    def _pad_at(self, pos: QPointF) -> str | None:
+        if not self.layout_.closed:
+            return None
+        for side in ("left", "right"):
+            if self._pad_rect(side).adjusted(-3, 0, 3, 0).contains(pos):
+                return side
+        return None
+
     def _image_rect(self) -> QRectF:
         lay = self.layout_
-        avail_w = self.width() - 2 * self.MARGIN
+        avail_w = self.width() - 2 * self.MARGIN - 2 * self._pad_space()
         avail_h = self.height() - 2 * self.MARGIN - self.SPAN_BAND_H - self.GAP - self._info_h()
         scale = max(0.02, min(avail_w / lay.width, avail_h / lay.height))
         w, h = lay.width * scale, lay.height * scale
@@ -182,16 +202,51 @@ class ZoneCanvas(QWidget):
             return self.layout_.zone_at(x, self.layout_.height - 1)  # the filename row
         return None
 
-    def _drop_target_at(self, pos: QPointF, modifiers) -> tuple[int, ...] | None:
-        every = self.layout_.all_zones
-        if self._span_band_rect().adjusted(0, -10, 0, 4).contains(pos):
-            return every
+    def _hover_target(self, pos: QPointF) -> tuple[int, int, str | None] | None:
+        """(zone, shift on the surface, pad side) under the pointer."""
+        pad = self._pad_at(pos)
+        if pad:
+            ir = self._image_rect()
+            y = min(max((pos.y() - ir.top()) / self._scale(), 0), self.layout_.height - 1)
+            hit = self.layout_.seam_target(pad, y)
+            return (hit[0], hit[1], pad) if hit else None
         z = self._zone_at(pos)
-        if z is None:
+        return None if z is None else (z, 0, None)
+
+    def _compute_target(self, pos: QPointF, modifiers, update: bool = True) -> tuple[int, ...] | None:
+        """What a drop here would fill.
+
+        * the bar above the image: every zone
+        * Shift held: stretch from the zone where Shift went down to the zone under
+          the pointer (smallest rectangle holding both; the wrap pads continue
+          across the column's seam). Moving back shrinks it again.
+        * otherwise the single zone under the pointer (a wrap pad stands for the
+          zone on the other side of the seam)
+        """
+        if self._span_band_rect().adjusted(0, -10, 0, 4).contains(pos):
+            return self.layout_.all_zones
+        hit = self._hover_target(pos)
+        if hit is None:
+            if update:
+                self._sweep_pad = None
             return None
+        zone, shift, pad = hit
+        anchor = self._sweep_anchor
         if modifiers & Qt.ShiftModifier:
-            return every
-        return (z,)
+            if anchor is None:
+                anchor = zone
+            target = self.layout_.sweep_span(anchor, zone, shift)
+        else:
+            anchor = None
+            target = (zone,)
+        if update:
+            self._sweep_anchor = anchor
+            self._sweep_pad = pad
+        return target
+
+    def _drop_target_at(self, pos: QPointF, modifiers) -> tuple[int, ...] | None:
+        """Side-effect-free version, for checks."""
+        return self._compute_target(pos, modifiers, update=False)
 
     def _target_label(self, zones) -> str:
         lay = self.layout_
@@ -207,6 +262,7 @@ class ZoneCanvas(QWidget):
         base_font = QFont(self.font())
 
         self._paint_span_band(p, base_font)
+        self._paint_wrap_pads(p, base_font)
 
         # The composite itself.
         p.fillRect(ir, QColor(0, 0, 0))
@@ -356,14 +412,48 @@ class ZoneCanvas(QWidget):
         p.setFont(f)
         p.setPen(QColor("white") if active else (theme.TEXT if self._dragging else theme.TEXT_DIM))
         fm = QFontMetrics(f)
-        for text in (f"⟷   Drop here to wrap one image across all {n} zones  ({lay.width} × {lay.height})"
-                     f"   ·   or hold Shift while dropping",
-                     "⟷  Drop here (or hold Shift) to wrap across all zones",
+        for text in (f"⟷   Drop here for all {n} zones  ({lay.width} × {lay.height})"
+                     f"   ·   hold Shift and sweep across zones to stretch",
+                     "⟷  Drop here for all zones  ·  Shift-sweep to stretch",
                      "⟷  Drop here for all zones",
                      "⟷  All zones"):
             if fm.horizontalAdvance(text) <= band.width() - 16:
                 break
         p.drawText(band, Qt.AlignCenter, fm.elidedText(text, Qt.ElideRight, int(band.width() - 8)))
+
+    def _paint_wrap_pads(self, p: QPainter, base_font: QFont) -> None:
+        """Pads at both ends of a closed shape: drag onto one to carry on round the
+        seam (right pad = the start of the file, left pad = the end)."""
+        lay = self.layout_
+        if not lay.closed:
+            return
+        f = QFont(base_font)
+        f.setPointSizeF(base_font.pointSizeF() * 0.85)
+        p.setFont(f)
+        fm = QFontMetrics(f)
+        for side in ("left", "right"):
+            r = self._pad_rect(side)
+            hit = lay.seam_target(side, lay.height / 2)
+            name = lay.zones[hit[0]].name if hit else ""
+            active = self._sweep_pad == side and (self._dragging or self._drop_target is not None)
+            if active:
+                p.setBrush(QColor(41, 182, 246, 70))
+                p.setPen(QPen(theme.ACCENT, 1.6))
+            elif self._dragging:
+                p.setBrush(QColor(41, 182, 246, 18))
+                p.setPen(QPen(theme.ACCENT_DARK, 1.2, Qt.DashLine))
+            else:
+                p.setBrush(QColor(255, 255, 255, 8))
+                p.setPen(QPen(theme.BORDER, 1, Qt.DashLine))
+            p.drawRoundedRect(r, 6, 6)
+            label = f"↻ {name}" if side == "right" else f"{name} ↻"
+            label = fm.elidedText(label, Qt.ElideRight, int(r.height() - 12))
+            p.save()
+            p.translate(r.center())
+            p.rotate(-90 if side == "left" else 90)
+            p.setPen(QColor("white") if active else (theme.TEXT if self._dragging else theme.TEXT_DIM))
+            p.drawText(QRectF(-r.height() / 2, -r.width() / 2, r.height(), r.width()), Qt.AlignCenter, label)
+            p.restore()
 
     def _paint_zone_chips(self, p: QPainter, base_font: QFont) -> None:
         lay = self.layout_
@@ -622,6 +712,8 @@ class ZoneCanvas(QWidget):
             return
         self._folder_drag = self._is_folder_drag(e.mimeData())
         self._dragging = not self._folder_drag
+        self._sweep_anchor = None
+        self._sweep_pad = None
         self.update()  # show the drop bar highlight straight away
         self._update_drop(e)
         # Always accept the *enter* when the content is usable, wherever the pointer
@@ -643,7 +735,7 @@ class ZoneCanvas(QWidget):
             e.accept()
             self.update()
             return
-        target = self._drop_target_at(e.position(), e.modifiers())
+        target = self._compute_target(e.position(), e.modifiers())
         if target != self._drop_target:
             self._drop_target = target
             self.update()
@@ -667,13 +759,14 @@ class ZoneCanvas(QWidget):
         self._dragging = False
         self._folder_drag = False
         self._drop_target = None
+        self._sweep_anchor = None
+        self._sweep_pad = None
         self.update()
 
     def dropEvent(self, e) -> None:
         LOG.drops += 1
-        LOG.write(f"canvas drop pos=({e.position().x():.0f},{e.position().y():.0f}) "
-                  f"target={self._drop_target_at(e.position(), e.modifiers())}")
         mime = e.mimeData()
+        swept = bool(e.modifiers() & Qt.ShiftModifier) and self._sweep_anchor is not None
         if self._is_folder_drag(mime):
             self._end_drag()
             folder = local_folders(mime)[0]
@@ -681,7 +774,9 @@ class ZoneCanvas(QWidget):
             e.setDropAction(Qt.CopyAction)
             e.accept()
             return
-        target = self._drop_target_at(e.position(), e.modifiers())
+        target = self._compute_target(e.position(), e.modifiers())
+        LOG.write(f"canvas drop pos=({e.position().x():.0f},{e.position().y():.0f}) target={target} "
+                  f"swept={swept}")
         self._end_drag()
         if target is None:
             e.ignore()
@@ -695,7 +790,8 @@ class ZoneCanvas(QWidget):
                 copy = bool(e.modifiers() & Qt.ControlModifier)
                 name = os.path.basename(self.comp.placements[idx].path)
                 result = self.comp.move_placement(idx, target, copy=copy)
-                verbs = {"copy": "Copied", "move": "Moved", "swap": "Swapped"}
+                verbs = {"copy": "Copied", "move": "Stretched" if len(target) > 1 else "Moved",
+                         "swap": "Swapped"}
                 if result in verbs:
                     self.statusMessage.emit(f"{verbs[result]} {name} → {where}")
             self.select_zone(first)
@@ -706,7 +802,8 @@ class ZoneCanvas(QWidget):
                 return
             if len(target) > 1:
                 self.comp.place(paths[0], target, fit=self.default_fit)
-                self.statusMessage.emit(f"Wrapped {os.path.basename(paths[0])} across {where.lower()}")
+                verb = "Stretched" if swept else "Wrapped"
+                self.statusMessage.emit(f"{verb} {os.path.basename(paths[0])} across {where}")
             else:
                 n = self.comp.place_many(paths, first, fit=self.default_fit)
                 if n == 1:

@@ -7,6 +7,7 @@ OUT = sys.argv[1]
 S = sys.argv[2]
 LAYOUT = sys.argv[3] if len(sys.argv) > 3 else "DJ Booth"
 ZONE = int(sys.argv[4]) if len(sys.argv) > 4 else 0
+SWEEP = sys.argv[5].split(",") if len(sys.argv) > 5 else []  # e.g. "2,3,pad:right" (Shift held)
 from PySide6.QtCore import QSettings, QTimer, QPoint
 from PySide6.QtWidgets import QApplication
 app = QApplication(sys.argv[:1])
@@ -30,10 +31,20 @@ def geometry():
             break
     zr = w.canvas._zone_rect(ZONE).center().toPoint()
     dst = w.canvas.mapToGlobal(zr)
-    json.dump({"src": [src.x(), src.y()], "dst": [dst.x(), dst.y()]}, open(os.path.join(OUT, "geom.json"), "w"))
+    geom = {"src": [src.x(), src.y()], "dst": [dst.x(), dst.y()]}
+    if SWEEP:
+        path = []
+        for step in SWEEP:
+            r = (w.canvas._pad_rect(step.split(":")[1]) if step.startswith("pad:")
+                 else w.canvas._zone_rect(int(step)))
+            g = w.canvas.mapToGlobal(r.center().toPoint())
+            path.append([g.x(), g.y()])
+        geom["sweep"] = path
+    json.dump(geom, open(os.path.join(OUT, "geom.json"), "w"))
 def report():
     top = w.comp.top(ZONE)
     json.dump({"placed": os.path.basename(top.path) if top else None,
+               "zones": list(top.zones) if top else None,
                "status": w.statusBar().currentMessage()}, open(os.path.join(OUT, "result.json"), "w"))
     app.quit()
 QTimer.singleShot(1500, geometry)

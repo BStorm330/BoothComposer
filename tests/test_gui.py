@@ -34,7 +34,11 @@ def test_drops(qapp, window, tmp_path):
     drop(qapp, c, [r, g, b], zone=0)
     assert [os.path.basename(window.comp.top(z).path) for z in range(3)] == ["r.png", "g.png", "b.png"]
     window.comp.clear_all()
+    # Shift with no sweep (dropped where Shift went down) is just that zone;
+    # the bar above the image is how to fill every zone.
     drop(qapp, c, [b], zone=2, mods=Qt.ShiftModifier)
+    assert window.comp.top(2).zones == (2,) and window.comp.top(1) is None
+    drop(qapp, c, [b], band=True)
     assert window.comp.top(1).is_span
     assert window.comp.top(1).fit == FIT_STRETCH
     out = window.output_image()
