@@ -1,15 +1,30 @@
 {
-  "_help": "Zones run left to right across the output and must add up to the width. facing: 0 = front (audience), -90 = left, 90 = right, 180 = back. cabinet = [w, h] in pixels, only used for grid lines. A layout named 'DJ Booth' replaces the built-in one. Restart the app after editing.",
+  "_help": "Built-in layouts (DJ Booth, Column, Corner and their split versions) don't need to be listed here. A layout with the same name replaces the built-in one. faces: physical sides left to right (name, width, facing: 0 front, -90 left, 90 right, 180 back; mirror: true flips that side in the export). Optional zones: rectangles {name, x, y, width, height} where images go (may wrap past the right edge on a closed shape like the column); or split_rows: [\"Top\", \"Bottom\"]. cabinet = [w, h] is only for grid lines. Restart the app after editing. See README.md.",
   "layouts": [
     {
       "name": "DJ Booth",
       "width": 960,
       "height": 384,
-      "cabinet": [192, 192],
+      "cabinet": [
+        192,
+        192
+      ],
       "zones": [
-        { "name": "Left side",  "width": 192, "facing": -90 },
-        { "name": "Front",      "width": 576, "facing": 0 },
-        { "name": "Right side", "width": 192, "facing": 90 }
+        {
+          "name": "Left side",
+          "width": 192,
+          "facing": -90
+        },
+        {
+          "name": "Front",
+          "width": 576,
+          "facing": 0
+        },
+        {
+          "name": "Right side",
+          "width": 192,
+          "facing": 90
+        }
       ]
     }
   ]

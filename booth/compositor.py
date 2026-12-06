@@ -37,34 +37,52 @@ class Compositor:
         out.setDevicePixelRatio(1.0)
         p = QPainter(out)
         for pl in comp.placements:
-            target = lay.span_rect(pl.first, pl.last)
+            surface = lay.surface_rect(pl.zones)
             p.save()
-            if pl.hidden:
-                clip = QRegion()
-                for z in pl.visible_zones():
-                    clip = clip.united(QRegion(lay.zone_rect(z)))
-                p.setClipRegion(clip)
+            clip = QRegion()
+            for z in pl.visible_zones():
+                for r in lay.zone_pieces(z):
+                    clip = clip.united(QRegion(r))
+            p.setClipRegion(clip)
             src = self.library.get(pl.path)
             frame = src.frame(t) if src is not None else QImage()
-            if frame.isNull() or frame.width() == 0 or frame.height() == 0:
-                self._draw_missing(p, target, pl)
+            pieces = lay.piece_map(surface)
+            if len(pieces) == 1 and pieces[0][0] == surface:
+                self._draw_any(p, frame, surface, pl, comp.background, src)
             else:
-                self._draw_placement(p, frame, target, pl, comp.background, cache=not src.is_video)
+                # Wraps round a closed object (e.g. sides 4+1): lay the image out
+                # on the unwrapped surface, then copy each piece to its place.
+                sheet = QImage(surface.size(), QImage.Format_ARGB32_Premultiplied)
+                sheet.fill(Qt.transparent)
+                sp = QPainter(sheet)
+                self._draw_any(sp, frame, QRect(0, 0, surface.width(), surface.height()), pl,
+                               comp.background, src)
+                sp.end()
+                for raster, offset in pieces:
+                    part = sheet.copy(offset, raster.top() - surface.top(), raster.width(), raster.height())
+                    p.drawImage(raster, part, part.rect())
             p.restore()
         p.end()
         return out
 
+    def _draw_any(self, p: QPainter, frame: QImage, target: QRect, pl: Placement,
+                  background: QColor, src) -> None:
+        if frame.isNull() or frame.width() == 0 or frame.height() == 0:
+            self._draw_missing(p, target, pl)
+        else:
+            self._draw_placement(p, frame, target, pl, background, cache=not src.is_video)
+
     @staticmethod
     def to_output(design: QImage, layout: BoothLayout) -> QImage:
-        """Apply the layout's hardware corrections (per-zone mirror) and drop
+        """Apply the layout's hardware corrections (per-face mirror) and drop
         alpha. This is exactly what gets exported or copied."""
         out = design.convertToFormat(QImage.Format_RGB32)
         out.setDevicePixelRatio(1.0)
-        mirrored = layout.mirrored_zones
+        mirrored = layout.mirrored_faces
         if mirrored:
             p = QPainter(out)
             for i in mirrored:
-                r = layout.zone_rect(i)
+                r = layout.face_rect(i)
                 flipped = _flip_h(design.copy(r))
                 p.drawImage(r, flipped, flipped.rect())
             p.end()

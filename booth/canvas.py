@@ -74,7 +74,7 @@ class ZoneCanvas(QWidget):
         self.comp.changed.connect(self.update)
         self._composite = QImage()
         self._selected = 1 if composition.layout.zone_count > 1 else 0
-        self._drop_target: tuple[int, int] | None = None
+        self._drop_target: tuple[int, ...] | None = None
         self._dragging = False
         self._folder_drag = False
         self._press_pos: QPointF | None = None
@@ -129,13 +129,18 @@ class ZoneCanvas(QWidget):
         return QSize(1100, 520)
 
     # ---------------------------------------------------------------- geometry
+    def _info_h(self) -> int:
+        """Space for the filename row under the image (single-row layouts only;
+        layouts split into rows label each zone inside it instead)."""
+        return self.INFO_H if self.layout_.single_row else 6
+
     def _image_rect(self) -> QRectF:
         lay = self.layout_
         avail_w = self.width() - 2 * self.MARGIN
-        avail_h = self.height() - 2 * self.MARGIN - self.SPAN_BAND_H - self.GAP - self.INFO_H
-        scale = max(0.05, min(avail_w / lay.width, avail_h / lay.height))
+        avail_h = self.height() - 2 * self.MARGIN - self.SPAN_BAND_H - self.GAP - self._info_h()
+        scale = max(0.02, min(avail_w / lay.width, avail_h / lay.height))
         w, h = lay.width * scale, lay.height * scale
-        group_h = self.SPAN_BAND_H + self.GAP + h + self.INFO_H
+        group_h = self.SPAN_BAND_H + self.GAP + h + self._info_h()
         x = (self.width() - w) / 2
         y = (self.height() - group_h) / 2 + self.SPAN_BAND_H + self.GAP
         return QRectF(x, y, w, h)
@@ -145,39 +150,52 @@ class ZoneCanvas(QWidget):
 
     def _span_band_rect(self) -> QRectF:
         ir = self._image_rect()
-        return QRectF(ir.left(), ir.top() - self.GAP - self.SPAN_BAND_H, ir.width(), self.SPAN_BAND_H)
+        w = max(ir.width(), min(self.width() - 2 * self.MARGIN, 420))
+        return QRectF(ir.center().x() - w / 2, ir.top() - self.GAP - self.SPAN_BAND_H, w, self.SPAN_BAND_H)
 
-    def _zone_rect(self, i: int) -> QRectF:
+    def _to_screen(self, r) -> QRectF:
         ir = self._image_rect()
         s = ir.width() / self.layout_.width
-        z = self.layout_.zones[i]
-        return QRectF(ir.left() + z.x * s, ir.top(), z.width * s, ir.height())
+        return QRectF(ir.left() + r.x() * s, ir.top() + r.y() * s, r.width() * s, r.height() * s)
 
-    def _span_screen_rect(self, first: int, last: int) -> QRectF:
-        return self._zone_rect(first).united(self._zone_rect(last))
+    def _zone_rects(self, i: int) -> list[QRectF]:
+        return [self._to_screen(r) for r in self.layout_.zone_pieces(i)]
 
-    def _info_rect(self, first: int, last: int) -> QRectF:
-        r = self._span_screen_rect(first, last)
-        return QRectF(r.left(), r.bottom() + 4, r.width(), self.INFO_H - 6)
+    def _zone_rect(self, i: int) -> QRectF:
+        """Largest on-screen piece of a zone (the whole zone unless it wraps)."""
+        return max(self._zone_rects(i), key=lambda r: r.width() * r.height())
+
+    def _set_rects(self, zones) -> list[QRectF]:
+        lay = self.layout_
+        return [self._to_screen(r) for r in lay.pieces(lay.surface_rect(zones))]
 
     def _zone_at(self, pos: QPointF) -> int | None:
         ir = self._image_rect()
         if not (ir.left() <= pos.x() <= ir.right()):
             return None
-        if not (ir.top() <= pos.y() <= ir.bottom() + self.INFO_H):
-            return None
-        return self.layout_.zone_at_x((pos.x() - ir.left()) / self._scale())
+        s = self._scale()
+        x = min((pos.x() - ir.left()) / s, self.layout_.width - 1)
+        if ir.top() <= pos.y() <= ir.bottom():
+            y = min((pos.y() - ir.top()) / s, self.layout_.height - 1)
+            return self.layout_.zone_at(x, y)
+        if self.layout_.single_row and ir.bottom() < pos.y() <= ir.bottom() + self._info_h():
+            return self.layout_.zone_at(x, self.layout_.height - 1)  # the filename row
+        return None
 
-    def _drop_target_at(self, pos: QPointF, modifiers) -> tuple[int, int] | None:
-        n = self.layout_.zone_count
+    def _drop_target_at(self, pos: QPointF, modifiers) -> tuple[int, ...] | None:
+        every = self.layout_.all_zones
         if self._span_band_rect().adjusted(0, -10, 0, 4).contains(pos):
-            return (0, n - 1)
+            return every
         z = self._zone_at(pos)
         if z is None:
             return None
         if modifiers & Qt.ShiftModifier:
-            return (0, n - 1)
-        return (z, z)
+            return every
+        return (z,)
+
+    def _target_label(self, zones) -> str:
+        lay = self.layout_
+        return lay.zones[zones[0]].name if len(zones) == 1 else lay.span_label(zones)
 
     # ------------------------------------------------------------------ paint
     def paintEvent(self, _event) -> None:
@@ -199,15 +217,16 @@ class ZoneCanvas(QWidget):
         for i, z in enumerate(lay.zones):
             if self.comp.top(i) is not None:
                 continue
+            for zr in self._zone_rects(i):
+                p.fillRect(zr, QBrush(QColor(255, 255, 255, 16), Qt.BDiagPattern))
             zr = self._zone_rect(i)
-            p.fillRect(zr, QBrush(QColor(255, 255, 255, 16), Qt.BDiagPattern))
             hint = "Drop image here" if zr.width() > 150 else "Drop image"
             hs = self.comp.hidden_span_index(i)
             if hs is not None:
                 noun = self.comp.span_noun(self.comp.placements[hs])
                 hint += f"\n{noun.capitalize()} removed here. Right-click to restore"
             self._paint_text_block(p, zr.adjusted(8, 0, -8, 0), base_font, z.name,
-                                   f"{z.width} × {lay.height}\n{hint}")
+                                   f"{z.width} × {z.height}\n{hint}")
 
         if self.show_cabinets and lay.cabinet_w > 0 and lay.cabinet_h > 0:
             s = self._scale()
@@ -221,41 +240,49 @@ class ZoneCanvas(QWidget):
                 p.drawLine(QPointF(ir.left(), y), QPointF(ir.right(), y))
 
         if self.show_guides:
-            pen = QPen(QColor(255, 255, 255, 150), 1.4, Qt.DashLine)
-            p.setPen(pen)
-            for i in range(1, lay.zone_count):
-                x = self._zone_rect(i).left()
-                p.drawLine(QPointF(x, ir.top() - 2), QPointF(x, ir.bottom() + 2))
+            # Physical sides (faint) where zones cover more than one side.
+            p.setPen(QPen(QColor(255, 255, 255, 60), 1, Qt.DotLine))
+            for i in range(1, len(lay.faces)):
+                x = self._to_screen(lay.face_rect(i)).left()
+                p.drawLine(QPointF(x, ir.top()), QPointF(x, ir.bottom()))
+            # Zone edges.
+            p.setPen(QPen(QColor(255, 255, 255, 150), 1.4, Qt.DashLine))
+            p.setBrush(Qt.NoBrush)
+            for i in range(lay.zone_count):
+                for zr in self._zone_rects(i):
+                    p.drawRect(zr)
             self._paint_zone_chips(p, base_font)
+            self._paint_wrap_marks(p, base_font)
         self._paint_mirror_badges(p, base_font)
 
         # Selection outline.
         if not self._dragging and 0 <= self._selected < lay.zone_count:
-            sr = self._zone_rect(self._selected).adjusted(1, 1, -1, -1)
             p.setPen(QPen(theme.ACCENT, 2))
             p.setBrush(Qt.NoBrush)
-            p.drawRect(sr)
+            for zr in self._zone_rects(self._selected):
+                p.drawRect(zr.adjusted(1, 1, -1, -1))
 
         # Drop target highlight.
         if self._drop_target is not None:
-            first, last = self._drop_target
-            tr = self._span_screen_rect(first, last)
-            p.fillRect(tr, QColor(41, 182, 246, 70))
+            rects = self._set_rects(self._drop_target)
             p.setPen(QPen(theme.ACCENT, 3))
-            p.drawRect(tr.adjusted(1.5, 1.5, -1.5, -1.5))
+            for tr in rects:
+                p.fillRect(tr, QColor(41, 182, 246, 70))
+                p.drawRect(tr.adjusted(1.5, 1.5, -1.5, -1.5))
+            tr = max(rects, key=lambda r: r.width() * r.height())
             f = QFont(base_font)
             f.setBold(True)
             f.setPointSizeF(base_font.pointSizeF() * 1.2)
             p.setFont(f)
-            label = lay.span_label(first, last) if first != last else lay.zones[first].name
             fm = QFontMetrics(f)
-            tw = fm.horizontalAdvance(label) + 24
+            label = self._target_label(self._drop_target)
+            tw = min(fm.horizontalAdvance(label) + 24, max(60.0, tr.width() - 8))
             pill = QRectF(tr.center().x() - tw / 2, tr.center().y() - fm.height() / 2 - 6, tw, fm.height() + 12)
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(6, 34, 47, 220))
             p.drawRoundedRect(pill, 8, 8)
             p.setPen(QColor("white"))
-            p.drawText(pill, Qt.AlignCenter, label)
+            p.drawText(pill, Qt.AlignCenter, fm.elidedText(label, Qt.ElideRight, int(tw - 12)))
 
         # Folder being dragged in: it opens in the media bucket, not a zone.
         if self._folder_drag:
@@ -282,7 +309,10 @@ class ZoneCanvas(QWidget):
         p.setBrush(Qt.NoBrush)
         p.drawRect(ir.adjusted(-0.5, -0.5, 0.5, 0.5))
 
-        self._paint_info_row(p, base_font)
+        if lay.single_row:
+            self._paint_info_row(p, base_font)
+        else:
+            self._paint_zone_labels(p, base_font)
         p.end()
 
     @staticmethod
@@ -308,8 +338,9 @@ class ZoneCanvas(QWidget):
 
     def _paint_span_band(self, p: QPainter, base_font: QFont) -> None:
         band = self._span_band_rect()
-        n = self.layout_.zone_count
-        active = self._drop_target == (0, n - 1) and self._dragging
+        lay = self.layout_
+        n = lay.zone_count
+        active = self._drop_target == lay.all_zones and self._dragging
         if active:
             p.setBrush(QColor(41, 182, 246, 60))
             p.setPen(QPen(theme.ACCENT, 1.6))
@@ -324,13 +355,15 @@ class ZoneCanvas(QWidget):
         f.setPointSizeF(base_font.pointSizeF() * 0.95)
         p.setFont(f)
         p.setPen(QColor("white") if active else (theme.TEXT if self._dragging else theme.TEXT_DIM))
-        lay = self.layout_
-        text = (f"⟷   Drop here to wrap one image across all {n} zones  ({lay.width} × {lay.height})"
-                f"   ·   or hold Shift while dropping")
         fm = QFontMetrics(f)
-        if fm.horizontalAdvance(text) > band.width() - 20:
-            text = f"⟷  Drop here (or hold Shift) to wrap across all zones"
-        p.drawText(band, Qt.AlignCenter, text)
+        for text in (f"⟷   Drop here to wrap one image across all {n} zones  ({lay.width} × {lay.height})"
+                     f"   ·   or hold Shift while dropping",
+                     "⟷  Drop here (or hold Shift) to wrap across all zones",
+                     "⟷  Drop here for all zones",
+                     "⟷  All zones"):
+            if fm.horizontalAdvance(text) <= band.width() - 16:
+                break
+        p.drawText(band, Qt.AlignCenter, fm.elidedText(text, Qt.ElideRight, int(band.width() - 8)))
 
     def _paint_zone_chips(self, p: QPainter, base_font: QFont) -> None:
         lay = self.layout_
@@ -343,7 +376,7 @@ class ZoneCanvas(QWidget):
             if self.comp.top(i) is None:
                 continue  # empty zones already show their name large
             zr = self._zone_rect(i)
-            text = f"{z.name.upper()}  {z.width}×{lay.height}"
+            text = f"{z.name.upper()}  {z.width}×{z.height}"
             if fm.horizontalAdvance(text) + 14 > zr.width() - 8:
                 text = z.name.upper()
             text = fm.elidedText(text, Qt.ElideRight, int(zr.width() - 20))
@@ -354,18 +387,46 @@ class ZoneCanvas(QWidget):
             p.setPen(QColor(255, 255, 255, 220))
             p.drawText(chip, Qt.AlignCenter, text)
 
-    def _paint_mirror_badges(self, p: QPainter, base_font: QFont) -> None:
-        """Zones flipped by the layout for wiring: the export differs from the screen."""
+    def _paint_wrap_marks(self, p: QPainter, base_font: QFont) -> None:
+        """Zones that run off the right edge and continue on the left (e.g. sides 4+1)."""
         lay = self.layout_
-        if not lay.mirrored_zones:
+        if not lay.closed:
             return
         f = QFont(base_font)
         f.setPointSizeF(base_font.pointSizeF() * 0.78)
         f.setBold(True)
         fm = QFontMetrics(f)
         p.setFont(f)
-        for i in lay.mirrored_zones:
-            zr = self._zone_rect(i)
+        ir = self._image_rect()
+        for i in range(lay.zone_count):
+            pieces = self._zone_rects(i)
+            if len(pieces) < 2:
+                continue
+            for r in pieces:
+                at_right = abs(r.right() - ir.right()) < 1.5
+                text = "continues on the left ↻" if at_right else "↻ continued from the right"
+                text = fm.elidedText(text, Qt.ElideRight, int(r.width() - 16))
+                w = fm.horizontalAdvance(text) + 12
+                x = r.right() - w - 6 if at_right else r.left() + 6
+                chip = QRectF(x, r.bottom() - fm.height() - 12, w, fm.height() + 6)
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(6, 34, 47, 210))
+                p.drawRoundedRect(chip, 4, 4)
+                p.setPen(theme.ACCENT)
+                p.drawText(chip, Qt.AlignCenter, text)
+
+    def _paint_mirror_badges(self, p: QPainter, base_font: QFont) -> None:
+        """Faces flipped by the layout for wiring: the export differs from the screen."""
+        lay = self.layout_
+        if not lay.mirrored_faces:
+            return
+        f = QFont(base_font)
+        f.setPointSizeF(base_font.pointSizeF() * 0.78)
+        f.setBold(True)
+        fm = QFontMetrics(f)
+        p.setFont(f)
+        for i in lay.mirrored_faces:
+            zr = self._to_screen(lay.face_rect(i))
             text = fm.elidedText("⇋ MIRRORED IN EXPORT", Qt.ElideRight, int(zr.width() - 20))
             chip = QRectF(zr.left() + 6, zr.bottom() - fm.height() - 12, fm.horizontalAdvance(text) + 14,
                           fm.height() + 6)
@@ -375,54 +436,105 @@ class ZoneCanvas(QWidget):
             p.setPen(theme.WARN)
             p.drawText(chip, Qt.AlignCenter, text)
 
+    def _placement_tags(self, pl) -> list[str]:
+        lay = self.layout_
+        tags = [FIT_SHORT.get(pl.fit, pl.fit)]
+        if pl.flip_h:
+            tags.append("Flipped")
+        if pl.is_span:
+            tags.insert(0, lay.span_label(pl.zones))
+            if pl.hidden:
+                tags.append("not on " + ", ".join(lay.zones[h].name for h in pl.hidden))
+        return tags
+
+    def _info_segments(self) -> list[tuple[float, float, int | None]]:
+        """Left-to-right runs under the image: (x0, x1, placement index or None).
+        Neighbouring pieces showing the same image are merged into one run."""
+        lay = self.layout_
+        segs = []
+        for i in range(lay.zone_count):
+            for r in self._zone_rects(i):
+                segs.append([r.left(), r.right(), self.comp.top_index(i), i])
+        segs.sort(key=lambda s: s[0])
+        merged = []
+        for s in segs:
+            if merged and s[2] is not None and merged[-1][2] == s[2] and abs(merged[-1][1] - s[0]) < 1.5:
+                merged[-1][1] = s[1]
+            else:
+                merged.append(s)
+        return [(a, b, idx) for a, b, idx, _ in merged]
+
     def _paint_info_row(self, p: QPainter, base_font: QFont) -> None:
         """Under each zone (or span): filename + fit mode."""
-        lay = self.layout_
         f = QFont(base_font)
         f.setPointSizeF(base_font.pointSizeF() * 0.88)
         fm = QFontMetrics(f)
         small = QFont(f)
         small.setPointSizeF(f.pointSizeF() * 0.92)
-        i = 0
-        while i < lay.zone_count:
-            pl_i = self.comp.top_index(i)
-            j = i
-            if pl_i is not None:
-                while j + 1 < lay.zone_count and self.comp.top_index(j + 1) == pl_i:
-                    j += 1
-            r = self._info_rect(i, j)
+        sfm = QFontMetrics(small)
+        ir = self._image_rect()
+        for x0, x1, pl_i in self._info_segments():
+            r = QRectF(x0, ir.bottom() + 4, x1 - x0, self.INFO_H - 6)
             if pl_i is None:
                 p.setFont(f)
                 p.setPen(QColor(110, 117, 129))
                 p.drawText(r, Qt.AlignHCenter | Qt.AlignTop, "— empty —")
-            else:
-                pl = self.comp.placements[pl_i]
-                # bracket showing the extent of this image
-                col = theme.ACCENT if pl.is_span else QColor(90, 98, 112)
-                p.setPen(QPen(col, 1.6))
-                y = r.top() + 1
-                p.drawLine(QPointF(r.left() + 3, y + 4), QPointF(r.left() + 3, y))
-                p.drawLine(QPointF(r.left() + 3, y), QPointF(r.right() - 3, y))
-                p.drawLine(QPointF(r.right() - 3, y), QPointF(r.right() - 3, y + 4))
-                name = os.path.basename(pl.path)
-                p.setFont(f)
-                p.setPen(theme.TEXT)
-                p.drawText(QRectF(r.left() + 4, y + 4, r.width() - 8, fm.height()), Qt.AlignHCenter,
-                           fm.elidedText(name, Qt.ElideMiddle, int(r.width() - 8)))
-                tags = [FIT_SHORT.get(pl.fit, pl.fit)]
-                if pl.flip_h:
-                    tags.append("Flipped")
-                if pl.is_span:
-                    tags.insert(0, lay.span_label(pl.first, pl.last))
-                    if pl.hidden:
-                        tags.append("not on " + ", ".join(lay.zones[h].name for h in pl.hidden))
-                p.setFont(small)
-                p.setPen(theme.ACCENT if pl.is_span else theme.TEXT_DIM)
-                sfm = QFontMetrics(small)
-                p.drawText(QRectF(r.left() + 4, y + 5 + fm.height(), r.width() - 8, sfm.height()),
-                           Qt.AlignHCenter,
-                           sfm.elidedText("  ·  ".join(tags), Qt.ElideRight, int(r.width() - 8)))
-            i = j + 1
+                continue
+            pl = self.comp.placements[pl_i]
+            col = theme.ACCENT if pl.is_span else QColor(90, 98, 112)
+            p.setPen(QPen(col, 1.6))
+            y = r.top() + 1
+            p.drawLine(QPointF(r.left() + 3, y + 4), QPointF(r.left() + 3, y))
+            p.drawLine(QPointF(r.left() + 3, y), QPointF(r.right() - 3, y))
+            p.drawLine(QPointF(r.right() - 3, y), QPointF(r.right() - 3, y + 4))
+            p.setFont(f)
+            p.setPen(theme.TEXT)
+            p.drawText(QRectF(r.left() + 4, y + 4, r.width() - 8, fm.height()), Qt.AlignHCenter,
+                       fm.elidedText(os.path.basename(pl.path), Qt.ElideMiddle, int(r.width() - 8)))
+            p.setFont(small)
+            p.setPen(theme.ACCENT if pl.is_span else theme.TEXT_DIM)
+            p.drawText(QRectF(r.left() + 4, y + 5 + fm.height(), r.width() - 8, sfm.height()),
+                       Qt.AlignHCenter,
+                       sfm.elidedText("  ·  ".join(self._placement_tags(pl)), Qt.ElideRight, int(r.width() - 8)))
+
+    def _paint_zone_labels(self, p: QPainter, base_font: QFont) -> None:
+        """Layouts split into rows: filename + fit mode on a chip at the bottom of each
+        image's area (one chip per image, on its largest visible zone)."""
+        lay = self.layout_
+        f = QFont(base_font)
+        f.setPointSizeF(base_font.pointSizeF() * 0.85)
+        fm = QFontMetrics(f)
+        small = QFont(f)
+        small.setPointSizeF(f.pointSizeF() * 0.92)
+        sfm = QFontMetrics(small)
+        done = set()
+        for i in range(lay.zone_count):
+            pl_i = self.comp.top_index(i)
+            if pl_i is None or pl_i in done:
+                continue
+            done.add(pl_i)
+            pl = self.comp.placements[pl_i]
+            shown = [z for z in pl.visible_zones() if self.comp.top_index(z) == pl_i]
+            area = QRectF()
+            for z in shown:
+                for r in self._zone_rects(z):
+                    area = area.united(r) if not area.isNull() else r
+            r = area.adjusted(6, 0, -6, -6)
+            h = fm.height() + sfm.height() + 10
+            chip = QRectF(r.left(), r.bottom() - h, r.width(), h)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, 165))
+            p.drawRoundedRect(chip, 5, 5)
+            p.setFont(f)
+            p.setPen(theme.TEXT)
+            p.drawText(QRectF(chip.left() + 6, chip.top() + 4, chip.width() - 12, fm.height()), Qt.AlignHCenter,
+                       fm.elidedText(os.path.basename(pl.path), Qt.ElideMiddle, int(chip.width() - 12)))
+            p.setFont(small)
+            p.setPen(theme.ACCENT if pl.is_span else theme.TEXT_DIM)
+            p.drawText(QRectF(chip.left() + 6, chip.top() + 5 + fm.height(), chip.width() - 12, sfm.height()),
+                       Qt.AlignHCenter,
+                       sfm.elidedText("  ·  ".join(self._placement_tags(pl)), Qt.ElideRight,
+                                      int(chip.width() - 12)))
 
     # ------------------------------------------------------------------- mouse
     def mousePressEvent(self, e) -> None:
@@ -467,7 +579,7 @@ class ZoneCanvas(QWidget):
         drag.setMimeData(mime)
         if not self._composite.isNull():
             pl = self.comp.placements[idx]
-            src = self.layout_.span_rect(pl.first, pl.last)
+            src = self.layout_.zone_rect(pl.visible_zones()[0] if pl.visible_zones() else pl.zones[0])
             m = theme.DRAG_IMAGE_MAX
             thumb = self._composite.copy(src).scaled(m, m, Qt.KeepAspectRatio, Qt.SmoothTransformation)
             drag.setPixmap(QPixmap.fromImage(thumb))
@@ -574,15 +686,15 @@ class ZoneCanvas(QWidget):
         if target is None:
             e.ignore()
             return
-        first, last = target
         lay = self.layout_
+        first = target[0]
+        where = self._target_label(target)
         if mime.hasFormat(ZONE_MIME) and e.source() is self:
             idx = int(bytes(mime.data(ZONE_MIME).data()).decode() or -1)
             if 0 <= idx < len(self.comp.placements):
                 copy = bool(e.modifiers() & Qt.ControlModifier)
                 name = os.path.basename(self.comp.placements[idx].path)
-                result = self.comp.move_placement(idx, first, last, copy=copy)
-                where = lay.span_label(first, last) if first != last else lay.zones[first].name
+                result = self.comp.move_placement(idx, target, copy=copy)
                 verbs = {"copy": "Copied", "move": "Moved", "swap": "Swapped"}
                 if result in verbs:
                     self.statusMessage.emit(f"{verbs[result]} {name} → {where}")
@@ -592,15 +704,15 @@ class ZoneCanvas(QWidget):
             if not paths:
                 e.ignore()
                 return
-            if first != last:
-                self.comp.place(paths[0], first, last, fit=self.default_fit)
-                self.statusMessage.emit(f"Wrapped {os.path.basename(paths[0])} across {lay.span_label(first, last).lower()}")
+            if len(target) > 1:
+                self.comp.place(paths[0], target, fit=self.default_fit)
+                self.statusMessage.emit(f"Wrapped {os.path.basename(paths[0])} across {where.lower()}")
             else:
                 n = self.comp.place_many(paths, first, fit=self.default_fit)
                 if n == 1:
-                    self.statusMessage.emit(f"Placed {os.path.basename(paths[0])} → {lay.zones[first].name}")
+                    self.statusMessage.emit(f"Placed {os.path.basename(paths[0])} → {where}")
                 else:
-                    self.statusMessage.emit(f"Placed {n} images starting at {lay.zones[first].name}")
+                    self.statusMessage.emit(f"Placed {n} images starting at {where}")
             self.select_zone(first)
         e.setDropAction(Qt.CopyAction)
         e.accept()
@@ -675,15 +787,12 @@ class ZoneCanvas(QWidget):
         if lay.zone_count > 1:
             span_menu = menu.addMenu("Span across")
             sg = QActionGroup(span_menu)
-            ranges = [(a, b) for a in range(0, z + 1) for b in range(z, lay.zone_count)]
-            ranges.sort(key=lambda r: (r[1] - r[0], r[0]))  # this zone only … all zones
-            for a_first, a_last in ranges:
-                sa = span_menu.addAction(lay.span_label(a_first, a_last))
+            for opt in lay.span_options(z):  # this zone only … all zones
+                sa = span_menu.addAction(lay.span_label(opt.zones))
                 sa.setCheckable(True)
-                sa.setChecked((pl.first, pl.last) == (a_first, a_last))
+                sa.setChecked(pl.zones == opt.zones)
                 sg.addAction(sa)
-                sa.triggered.connect(
-                    lambda _=False, i=idx, f=a_first, l=a_last: self.comp.set_span(i, f, l))
+                sa.triggered.connect(lambda _=False, i=idx, zs=opt.zones: self.comp.set_span(i, zs))
 
     def build_context_menu(self, z: int) -> QMenu:
         lay = self.layout_
@@ -703,7 +812,7 @@ class ZoneCanvas(QWidget):
             pl = self.comp.placements[idx]
             noun = self.comp.span_noun(pl)
             n_vis = len(pl.visible_zones())
-            where = "all zones" if noun == "wrap" and not pl.hidden else lay.span_label(pl.first, pl.last)
+            where = "all zones" if noun == "wrap" and not pl.hidden else lay.span_label(pl.zones)
             self._header(menu, f"{os.path.basename(pl.path)}  ({noun}: {where})")
             menu.addSeparator()
             self._header(menu, f"{zname} only")

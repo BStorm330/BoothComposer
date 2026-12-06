@@ -8,8 +8,8 @@ from datetime import datetime
 from PySide6.QtCore import QByteArray, QEvent, QFileSystemWatcher, QSettings, QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QGuiApplication, QIcon, QImage, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (QColorDialog, QComboBox, QFileDialog, QFrame, QLabel, QMainWindow,
-                               QMenu, QMessageBox, QSizePolicy, QSplitter, QToolBar, QToolButton,
-                               QVBoxLayout, QWidget)
+                               QMenu, QMessageBox, QSizePolicy, QSplitter, QStackedWidget, QToolBar,
+                               QToolButton, QVBoxLayout, QWidget)
 
 from . import __version__, theme
 from .bucket import MediaBucket
@@ -150,8 +150,8 @@ class MainWindow(QMainWindow):
         self.act_cabinets.setShortcut(QKeySequence("C"))
         self.act_cabinets.toggled.connect(self.canvas.set_show_cabinets)
         self.addAction(self.act_cabinets)  # keeps the C shortcut working; lives in the ⋯ menu
-        self.act_preview = QAction("Booth preview", self, checkable=True, checked=True)
-        self.act_preview.setToolTip("Show the 3D booth preview (P)")
+        self.act_preview = QAction("3D preview", self, checkable=True, checked=True)
+        self.act_preview.setToolTip("Show the 3D preview (P)")
         self.act_preview.setShortcut(QKeySequence("P"))
         self.act_preview.toggled.connect(lambda on: self.mockup_frame.setVisible(on))
         tb.addAction(self.act_preview)
@@ -198,27 +198,67 @@ class MainWindow(QMainWindow):
     def _build_body(self) -> None:
         self.mockup_frame = _panel(self.mockup)
         self.canvas_frame = _panel(self.canvas)
-        self.h_split = QSplitter(Qt.Horizontal)
-        self.h_split.addWidget(self.canvas_frame)
-        self.h_split.addWidget(self.mockup_frame)
-        self.h_split.setStretchFactor(0, 3)
-        self.h_split.setStretchFactor(1, 2)
-        self.h_split.setChildrenCollapsible(False)
-        self.h_split.setHandleWidth(6)
+        self.bucket_frame = _panel(self.bucket)
 
-        self.v_split = QSplitter(Qt.Vertical)
+        def splitter(orient, *stretch):
+            sp = QSplitter(orient)
+            sp.setChildrenCollapsible(False)
+            sp.setHandleWidth(6)
+            sp._stretch = stretch
+            return sp
+
+        # Wide shapes (booth, column): editor + 3D preview side by side, bucket below.
+        self.h_split = splitter(Qt.Horizontal)
+        self.v_split = splitter(Qt.Vertical)
         self.v_split.addWidget(self.h_split)
-        self.v_split.addWidget(_panel(self.bucket))
-        self.v_split.setStretchFactor(0, 3)
-        self.v_split.setStretchFactor(1, 2)
-        self.v_split.setChildrenCollapsible(False)
-        self.v_split.setHandleWidth(6)
+        # Tall shapes (corner): editor gets the full height, preview over bucket on the right.
+        self.p_split = splitter(Qt.Horizontal)
+        self.side_split = splitter(Qt.Vertical)
+        self.p_split.addWidget(self.side_split)
+
+        self.arrangement = QStackedWidget()
+        self.arrangement.addWidget(self.v_split)
+        self.arrangement.addWidget(self.p_split)
+        self._portrait = None
+        self._arrange(self.booth.portrait)
 
         holder = QWidget()
         lay = QVBoxLayout(holder)
         lay.setContentsMargins(8, 8, 8, 8)
-        lay.addWidget(self.v_split)
+        lay.addWidget(self.arrangement)
         self.setCentralWidget(holder)
+
+    def _arrange(self, portrait: bool) -> None:
+        """Lay the panels out for a wide or a tall shape."""
+        if portrait == self._portrait:
+            return
+        if self._portrait is not None:
+            self._save_split_states()
+        self._portrait = portrait
+        if portrait:
+            self.p_split.insertWidget(0, self.canvas_frame)
+            self.side_split.insertWidget(0, self.mockup_frame)
+            self.side_split.insertWidget(1, self.bucket_frame)
+            self.arrangement.setCurrentWidget(self.p_split)
+            pairs = (("p_split", self.p_split, [460, 1100]), ("side_split", self.side_split, [520, 400]))
+        else:
+            self.h_split.insertWidget(0, self.canvas_frame)
+            self.h_split.insertWidget(1, self.mockup_frame)
+            self.v_split.insertWidget(1, self.bucket_frame)
+            self.arrangement.setCurrentWidget(self.v_split)
+            pairs = (("h_split", self.h_split, [1000, 600]), ("v_split", self.v_split, [560, 380]))
+        for key, split, default in pairs:
+            st = self.settings.value(key)
+            if not (isinstance(st, QByteArray) and not st.isEmpty() and split.restoreState(st)):
+                split.setSizes(default)
+
+    def _save_split_states(self) -> None:
+        if self._portrait:
+            self.settings.setValue("p_split", self.p_split.saveState())
+            self.settings.setValue("side_split", self.side_split.saveState())
+        else:
+            self.settings.setValue("h_split", self.h_split.saveState())
+            self.settings.setValue("v_split", self.v_split.saveState())
 
     def _build_statusbar(self) -> None:
         sb = self.statusBar()
@@ -235,12 +275,6 @@ class MainWindow(QMainWindow):
             self.restoreGeometry(geo)
         else:
             self.resize(1600, 980)
-        for key, split in (("h_split", self.h_split), ("v_split", self.v_split)):
-            st = s.value(key)
-            if isinstance(st, QByteArray) and not st.isEmpty():
-                split.restoreState(st)
-            else:
-                split.setSizes([1000, 600] if split is self.h_split else [560, 380])
         fit = s.value("default_fit", FIT_STRETCH, str)
         i = self.fit_combo.findData(fit)
         self.fit_combo.setCurrentIndex(max(0, i))
@@ -254,7 +288,8 @@ class MainWindow(QMainWindow):
             bg.setAlpha(255)
             self.comp.background = bg
         self.act_bg.setIcon(_swatch_icon(self.comp.background))
-        self.mockup.view.set_view(float(s.value("mock_yaw", 32.0)), float(s.value("mock_pitch", 14.0)))
+        if s.value("mock_layout", "", str) == self.booth.name:
+            self.mockup.view.set_view(float(s.value("mock_yaw", 32.0)), float(s.value("mock_pitch", 14.0)))
         self.bucket.set_thumbnail_size(int(s.value("thumb_size", 120)))
         folder = start_folder or s.value("bucket_folder", "", str)
         if folder and os.path.isdir(folder):
@@ -263,8 +298,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, e) -> None:
         s = self.settings
         s.setValue("geometry", self.saveGeometry())
-        s.setValue("h_split", self.h_split.saveState())
-        s.setValue("v_split", self.v_split.saveState())
+        self._save_split_states()
         s.setValue("default_fit", self.fit_combo.currentData())
         s.setValue("show_guides", self.act_guides.isChecked())
         s.setValue("show_cabinets", self.act_cabinets.isChecked())
@@ -272,6 +306,7 @@ class MainWindow(QMainWindow):
         s.setValue("letterbox", self.comp.background.name())
         s.setValue("mock_yaw", self.mockup.view.yaw)
         s.setValue("mock_pitch", self.mockup.view.pitch)
+        s.setValue("mock_layout", self.booth.name)
         s.setValue("thumb_size", self.bucket.thumbnail_size())
         s.setValue("layout_name", self.booth.name)
         self.mockup.view.set_spinning(False)
@@ -331,9 +366,8 @@ class MainWindow(QMainWindow):
         self.zone_label.setText(f"Selected: {sel}   ·   {filled}/{self.booth.zone_count} zones filled")
 
     def _out_text(self) -> str:
-        text = (f"Output {self.booth.width} × {self.booth.height} px   ·   "
-                f"zones {self.booth.zone_widths_label}")
-        mirrored = [self.booth.zones[i].name for i in self.booth.mirrored_zones]
+        text = f"Output {self.booth.width} × {self.booth.height} px   ·   {self.booth.zones_label}"
+        mirrored = [self.booth.faces[i].name for i in self.booth.mirrored_faces]
         if mirrored:
             text += f"   ·   mirrored in export: {', '.join(mirrored)}"
         return text
@@ -443,6 +477,8 @@ class MainWindow(QMainWindow):
         self.act_redo.triggered.connect(self.comp.redo)
         self.canvas.set_composition(self.comp)
         self.mockup.set_layout(new)
+        self._arrange(new.portrait)
+        self.act_cabinets.setToolTip(f"Show {new.cabinet_w}×{new.cabinet_h} px cabinet seams (C)")
         self.act_export.setText(f"Export {new.width}×{new.height}…")
         self.out_label.setText(self._out_text())
         self._update_title()
@@ -506,7 +542,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Export failed", f"Couldn't write:\n{path}")
             return False
         self.settings.setValue("export_folder", os.path.dirname(path))
-        note = " (mirrored zones applied)" if self.booth.mirrored_zones else ""
+        note = " (mirrored sides applied)" if self.booth.mirrored_faces else ""
         self.flash(f"Exported {img.width()}×{img.height()}{note} → {path}", 10000)
         return True
 

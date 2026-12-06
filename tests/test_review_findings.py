@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QFileDialog
 
 from booth import layout as layout_mod
 from booth.compositor import Compositor
-from booth.layout import BoothLayout, Zone, default_layout, load_layouts
+from booth.layout import BoothLayout, Face, default_layout, load_layouts
 from booth.media import ImageSource, MediaLibrary, normalize_image
 from booth.model import FIT_FIT, FIT_STRETCH, Composition
 from conftest import halves, logo_with_alpha, near, pump, px, solid, wait_for
@@ -168,9 +168,10 @@ def test_wrap_menu_labels_say_whole_wrap(qapp, window, tmp_path):
 
 
 def test_layout_mirror_corrects_hardware_in_export_only(qapp, tmp_path):
-    lay = BoothLayout("Mirrored", 960, 384, (Zone("Left side", 0, 192, -90),
-                                            Zone("Front", 192, 576, 0),
-                                            Zone("Right side", 768, 192, 90, mirror=True)), 192, 192)
+    lay = BoothLayout("Mirrored", 960, 384, (Face("Left side", 0, 192, -90),
+                                            Face("Front", 192, 576, 0),
+                                            Face("Right side", 768, 192, 90, mirror=True)),
+                      cabinet_w=192, cabinet_h=192)
     lib = MediaLibrary()
     comp = Composition(lay, is_opaque=lib.is_opaque)
     comp.place(halves(tmp_path / "h.png"), 2)
@@ -254,7 +255,9 @@ def test_valid_custom_layout_with_mirror_loads(tmp_path, monkeypatch):
                                                          "mirror": True}]}]}))
     monkeypatch.setattr(layout_mod, "layout_file_candidates", lambda: [str(path)])
     layouts, warnings = load_layouts()
-    assert not warnings and len(layouts) == 1 and layouts[0].mirrored_zones == [2]
+    assert not warnings
+    booth = next(l for l in layouts if l.name == "DJ Booth")
+    assert booth.mirrored_faces == [2]
 
 
 # --- Lower: source cache was capped by count, not memory -------------------------

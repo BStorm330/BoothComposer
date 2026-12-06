@@ -1,8 +1,10 @@
 """The composition being built: which media sits in which zone(s), and how it's fitted.
 
-Placements are stacked: later ones draw on top. A placement covers a contiguous
-run of zones (one zone, or a span such as "all zones"). A span can be removed
-from single zones (``hidden``) without disturbing the rest of it.
+Placements are stacked: later ones draw on top. A placement covers a set of
+zones that together form a rectangle on the layout's surface: one zone, or a
+span such as "all zones", "sides 4+1" (wrapping round a column) or "top half
+across the corner". A span can be removed from single zones (``hidden``)
+without disturbing the rest of it.
 
 A placement is dropped once fully opaque placements above it cover every zone
 it shows. Transparent artwork never hides what's beneath it, so a logo with
@@ -12,7 +14,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, replace
-from typing import Callable
+from typing import Callable, Iterable
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QColor
@@ -37,11 +39,17 @@ def normalize_path(path: str) -> str:
     return os.path.normpath(os.path.abspath(path))
 
 
+def zone_set(zones: int | Iterable[int], last: int | None = None) -> tuple[int, ...]:
+    """Accepts a zone index, a first..last range (two ints) or any iterable."""
+    if isinstance(zones, int):
+        return tuple(range(zones, (zones if last is None else last) + 1))
+    return tuple(sorted(set(int(z) for z in zones)))
+
+
 @dataclass
 class Placement:
     path: str
-    first: int
-    last: int
+    zones: tuple[int, ...]
     fit: str = FIT_STRETCH
     flip_h: bool = False
     # Zones inside the span where this placement isn't drawn ("removed from
@@ -50,19 +58,27 @@ class Placement:
     # Reserved for video: start offset / loop settings will live here.
 
     def spans(self, zone: int) -> bool:
-        """Zone is inside first..last (whether shown or hidden)."""
-        return self.first <= zone <= self.last
+        """Zone is one of this placement's zones (whether shown or hidden)."""
+        return zone in self.zones
 
     def covers(self, zone: int) -> bool:
         """Zone actually shows this placement."""
-        return self.first <= zone <= self.last and zone not in self.hidden
+        return zone in self.zones and zone not in self.hidden
 
     def visible_zones(self) -> list[int]:
-        return [z for z in range(self.first, self.last + 1) if z not in self.hidden]
+        return [z for z in self.zones if z not in self.hidden]
 
     @property
     def is_span(self) -> bool:
-        return self.last > self.first
+        return len(self.zones) > 1
+
+    @property
+    def first(self) -> int:
+        return self.zones[0]
+
+    @property
+    def last(self) -> int:
+        return self.zones[-1]
 
 
 class Composition(QObject):
@@ -109,7 +125,7 @@ class Composition(QObject):
 
     def span_noun(self, pl: Placement) -> str:
         n = self.layout.zone_count
-        return "wrap" if pl.first == 0 and pl.last == n - 1 and n > 1 else "span"
+        return "wrap" if len(pl.zones) == n and n > 1 else "span"
 
     # --------------------------------------------------------------- undo/redo
     def _snapshot(self) -> tuple:
@@ -183,20 +199,24 @@ class Composition(QObject):
         keep.reverse()
         self.placements = keep
 
-    def _clamp(self, first: int, last: int) -> tuple[int, int]:
+    def _zones(self, zones, last=None) -> tuple[int, ...]:
+        key = zone_set(zones, last)
         n = self.layout.zone_count
-        first = max(0, min(first, n - 1))
-        last = max(first, min(last, n - 1))
-        return first, last
+        if not key or key[0] < 0 or key[-1] >= n:
+            raise ValueError(f"zones {key} out of range for {self.layout.name}")
+        if not self.layout.is_valid_span(key):
+            raise ValueError(f"zones {key} don't form one rectangle in {self.layout.name}")
+        return key
 
     # ------------------------------------------------------------------- edits
-    def place(self, path: str, first: int, last: int | None = None, fit: str = FIT_STRETCH,
+    def place(self, path: str, zones, last: int | None = None, fit: str = FIT_STRETCH,
               flip_h: bool = False) -> None:
         """New image in zone(s), using exactly the given fit/flip (the toolbar's
-        "New drops" setting). Use ``replace_path`` to keep an image's settings."""
-        first, last = self._clamp(first, first if last is None else last)
+        "New drops" setting). Use ``replace_path`` to keep an image's settings.
+        ``zones``: one index, a first..last pair, or a set of zones."""
+        key = self._zones(zones, last)
         self._checkpoint()
-        self._bring_to_top(Placement(normalize_path(path), first, last, fit, flip_h))
+        self._bring_to_top(Placement(normalize_path(path), key, fit, flip_h))
         self.changed.emit()
 
     def place_many(self, paths: list[str], start_zone: int, fit: str = FIT_STRETCH) -> int:
@@ -208,7 +228,7 @@ class Composition(QObject):
         self._checkpoint()
         for offset, path in enumerate(paths):
             z = start_zone + offset
-            self._bring_to_top(Placement(normalize_path(path), z, z, fit, False))
+            self._bring_to_top(Placement(normalize_path(path), (z,), fit, False))
         self.changed.emit()
         return len(paths)
 
@@ -236,16 +256,16 @@ class Composition(QObject):
         self.placements[index] = replace(pl, flip_h=flip_h)
         self.changed.emit()
 
-    def set_span(self, index: int, first: int, last: int) -> None:
-        first, last = self._clamp(first, last)
+    def set_span(self, index: int, zones, last: int | None = None) -> None:
+        key = self._zones(zones, last)
         pl = self.placements[index]
-        if (pl.first, pl.last) == (first, last) and index == len(self.placements) - 1:
+        if pl.zones == key and index == len(self.placements) - 1:
             return
-        hidden = tuple(z for z in pl.hidden if first <= z <= last)
-        if len(hidden) == last - first + 1:
+        hidden = tuple(z for z in pl.hidden if z in key)
+        if len(hidden) == len(key):
             hidden = ()
         self._checkpoint()
-        self._bring_to_top(replace(pl, first=first, last=last, hidden=hidden), replacing=index)
+        self._bring_to_top(replace(pl, zones=key, hidden=hidden), replacing=index)
         self.changed.emit()
 
     def replace_path(self, index: int, path: str) -> None:
@@ -276,7 +296,7 @@ class Composition(QObject):
             return "removed"
         hidden = tuple(sorted(set(pl.hidden) | {zone}))
         self._checkpoint()
-        if len(hidden) == pl.last - pl.first + 1:
+        if len(hidden) == len(pl.zones):
             del self.placements[i]
             self.changed.emit()
             return "removed"
@@ -309,30 +329,30 @@ class Composition(QObject):
         self.background = color
         self.changed.emit()
 
-    def move_placement(self, index: int, first: int, last: int, copy: bool = False) -> str:
+    def move_placement(self, index: int, zones, last: int | None = None, copy: bool = False) -> str:
         """Drag a placed image onto other zone(s).
 
         Returns "copy", "swap" or "move" so the UI can report what happened.
         Two single-zone images swap places; otherwise the image moves (or is
         copied when ``copy`` is True, e.g. Ctrl held).
         """
-        first, last = self._clamp(first, last)
+        key = self._zones(zones, last)
         src = self.placements[index]
-        if (src.first, src.last) == (first, last):
+        if src.zones == key:
             return "none"
         if copy or src.is_span:
             self._checkpoint()
-            self._bring_to_top(Placement(src.path, first, last, src.fit, src.flip_h))
+            self._bring_to_top(Placement(src.path, key, src.fit, src.flip_h))
             self.changed.emit()
             return "copy"
-        target_i = self.top_index(first) if first == last else None
+        target_i = self.top_index(key[0]) if len(key) == 1 else None
         self._checkpoint()
         if target_i is not None and target_i != index and not self.placements[target_i].is_span:
             tgt = self.placements[target_i]
-            self.placements[target_i] = replace(tgt, first=src.first, last=src.last)
-            self.placements[index] = replace(src, first=first, last=last)
+            self.placements[target_i] = replace(tgt, zones=src.zones)
+            self.placements[index] = replace(src, zones=key)
             self.changed.emit()
             return "swap"
-        self._bring_to_top(replace(src, first=first, last=last), replacing=index)
+        self._bring_to_top(replace(src, zones=key, hidden=()), replacing=index)
         self.changed.emit()
         return "move"

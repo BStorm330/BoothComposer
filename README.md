@@ -1,17 +1,27 @@
 # Booth Composer
 
-A Windows desktop tool for building images for the LED DJ booths. The booth is driven as one
-**960 × 384** screen that wraps around 5 cabinets: 1 on the left side, 3 on the front and 1 on
-the right side. Booth Composer lets you drop a separate image onto each face, preview it on a 3D
-booth and export the finished 960 × 384 file.
+A Windows desktop tool for building images for LED objects that have several sides but are
+programmed as one screen: the DJ booths, 4-sided columns and outside corners. You drop a separate
+image onto each side (or let one image span sides), preview it on a 3D model of the object and
+export the finished file at the exact resolution.
 
 ![Booth Composer](docs/screenshot.png)
 
-| Pixels      | Zone       | Size      |
-|-------------|------------|-----------|
-| 0 – 191     | Left side  | 192 × 384 |
-| 192 – 767   | Front      | 576 × 384 |
-| 768 – 959   | Right side | 192 × 384 |
+Pick the shape from the **Layout** dropdown in the toolbar:
+
+| Layout | File | Zones (where you drop images) |
+|---|---|---|
+| **DJ Booth** | 960 × 384 | Left side 192 · Front 576 · Right side 192 |
+| **Column (4 sides)** | 1280 × 960 | Side 1 · Side 2 · Side 3 · Side 4, each 320 × 960 |
+| **Column, sides 1+2 / 3+4** | 1280 × 960 | two zones, each across two sides (640 × 960) |
+| **Column, sides 2+3 / 4+1** | 1280 × 960 | the other pairing. *Sides 4+1* wraps from the right edge of the file to the left |
+| **Corner (2 sides)** | 640 × 1920 | Side 1 · Side 2, each 320 × 1920 (outside corner) |
+| **Corner, top/bottom halves** | 640 × 1920 | four 320 × 960 quarters: Side 1/2 top, Side 1/2 bottom |
+
+![Column and corner layouts](docs/shapes.png)
+
+Switching layouts clears the zones (you're asked first). Tall shapes like the corner rearrange
+the window so the editor gets the full height, with the 3D preview and media bucket on the right.
 
 ## Getting it running on Windows
 
@@ -49,8 +59,10 @@ next to it if you customise zones.
    * Drops always use the **New drops** setting in the toolbar. Only **Replace image…** keeps an
      image's previous fit and flip.
 3. **Span / wrap.** Drop on the **"Drop here to wrap…" bar** above the canvas, or hold **Shift**
-   while dropping, to stretch one image across all 960 px. Right-click → **Span across** also
-   offers *Left side + Front* and *Front + Right side*. A wrap can stay underneath while you drop
+   while dropping, to stretch one image across every zone. Right-click → **Span across** lists
+   every other combination for that zone: *Left side + Front* on the booth; any run of
+   neighbouring sides on the column, including *Side 4 + Side 1* across the seam; on the corner
+   halves, *Top: Side 1 + Side 2* (across the corner) or *Side 1, full height*. A wrap can stay underneath while you drop
    something else on the front. Transparent artwork (a PNG logo, say) keeps the wrap visible
    behind it.
 4. **Per-zone options (right-click a zone).**
@@ -71,8 +83,10 @@ next to it if you customise zones.
    **Delete** clears the selected zone only. On a wrap, that removes the wrap from that zone and
    leaves the others alone. The status bar says exactly what happened. **Undo/Redo** (Ctrl+Z /
    Ctrl+Y) covers everything.
-6. **Booth preview (right).** This folds the image onto a 3D booth. Drag to orbit, scroll to
-   zoom, double-click to reset. Use the **Left / ¾ / Front / Right** presets or **Spin**. **Save
+6. **3D preview.** This folds the image onto a 3D model of the current shape. Drag to orbit,
+   scroll to zoom, double-click to reset. The buttons match the shape: **Left / ¾ Left / Front /
+   ¾ Right / Right** for the booth, **Side 1–4** for the column, **Side 1 / Corner / Side 2** for
+   the corner. **Spin** rotates it slowly. **Save
    mockup…** writes a 1920 × 1080 PNG you can send to a client for approval.
 7. **Export.** **Export 960×384…** (Ctrl+E) saves PNG or JPG at exactly the booth resolution.
    **Copy image** (Ctrl+Shift+C) puts it on the clipboard. Empty zones export as black, and you're
@@ -88,12 +102,13 @@ needed, are under **⋯ → Cabinet grid** (or press C) and appear in the editor
 
 ### Orientation assumption
 
-The image wraps **continuously** around the booth: the right edge of the left-side image meets
-the left edge of the front, and the right edge of the front meets the left edge of the right
-side. Seen from outside, each side reads normally.
+Every shape wraps **continuously**: reading the file left to right goes round the object, so the
+right edge of one side meets the left edge of the next. On the booth that's left side → front →
+right side; on the column side 1 → 2 → 3 → 4 and back to 1; on the corner side 1 → side 2. Seen
+from outside, each side reads normally.
 
-If a side panel on a real booth turns out **mirrored**, don't fix it with Flip. Flip changes the
-artwork, and on a wrap it flips all three faces. Instead, add `"mirror": true` to that zone in
+If a side panel on a real object turns out **mirrored**, don't fix it with Flip. Flip changes the
+artwork, and on a wrap it flips every side. Instead, add `"mirror": true` to that face in
 `layouts.json`. The export is then corrected for the hardware on every job. The editor and 3D
 preview keep showing the artwork the way the audience will see it, and an orange **MIRRORED IN
 EXPORT** badge marks the zone.
@@ -106,40 +121,60 @@ EXPORT** badge marks the zone.
 * Photos are decoded at up to 2048 px on the long side (about 11 MB each). The cache keeps up to
   512 MB of images, so big photo folders don't exhaust memory.
 
-## Changing the zones (`layouts.json`)
+## Changing or adding layouts (`layouts.json`)
 
-Zones aren't hard-coded. Edit `layouts.json`, either next to the .exe or in
-`%APPDATA%\BoothComposer\`, then restart the app:
+The built-in shapes are listed above. To change one or add your own, edit `layouts.json`, either
+next to the .exe or in `%APPDATA%\BoothComposer\`, then restart the app. A layout with the same
+name as a built-in one replaces it.
 
 ```json
 {
   "layouts": [
     {
-      "name": "DJ Booth",
-      "width": 960, "height": 384,
-      "cabinet": [192, 192],
+      "name": "Column, sides 2+3 / 4+1",
+      "width": 1280, "height": 960,
+      "cabinet": [320, 320],
+      "faces": [
+        { "name": "Side 1", "width": 320, "facing": 0 },
+        { "name": "Side 2", "width": 320, "facing": 90 },
+        { "name": "Side 3", "width": 320, "facing": 180 },
+        { "name": "Side 4", "width": 320, "facing": -90 }
+      ],
       "zones": [
-        { "name": "Left side",  "width": 192, "facing": -90 },
-        { "name": "Front",      "width": 576, "facing": 0 },
-        { "name": "Right side", "width": 192, "facing": 90 }
+        { "name": "Sides 2+3", "x": 320, "width": 640 },
+        { "name": "Sides 4+1", "x": 960, "width": 640 }
       ]
+    },
+    {
+      "name": "Corner, top/bottom halves",
+      "width": 640, "height": 1920,
+      "faces": [
+        { "name": "Side 1", "width": 320, "facing": -45 },
+        { "name": "Side 2", "width": 320, "facing": 45 }
+      ],
+      "split_rows": ["Top", "Bottom"]
     }
   ]
 }
 ```
 
-* Zones run left to right and must add up to `width`.
-* `facing` is the direction the face points: `0` front, `-90` left, `90` right, `180` back. The 3D
-  preview uses it to fold the booth, so other shapes also preview correctly (4-sided pillars,
-  wider booths and so on).
-* `"mirror": true` on a zone flips that zone in the exported file only. Use it for panels wired
-  mirrored.
-* A broken `layouts.json` never stops the app. Bad entries are skipped with a warning and the
-  built-in DJ booth is always available.
-* `cabinet` is only used for grid lines. It's set to 192 × 192 (5 × 2 cabinets), which is a guess.
-  Change it if your cabinets differ.
-* Add more entries to `layouts` and a **Layout** picker appears in the toolbar. A layout named
-  `DJ Booth` replaces the built-in one.
+* **`faces`** are the physical sides, left to right in the file; their widths must add up to
+  `width`. `facing` is the direction a side points: `0` front, `-90` left, `90` right, `180` back
+  (the corner uses `-45` / `45` so its edge points at you). The 3D preview folds the image with
+  these. If the sides go all the way round and meet, as on the column, the layout is treated as
+  closed, so zones and spans can wrap from the right edge of the file to the left.
+* **`zones`** (optional) are where images are dropped: rectangles with `x`, `y`, `width`,
+  `height` (`y` defaults to 0 and `height` to full height). On a closed layout a zone may run past
+  the right edge and continue on the left, like *Sides 4+1* above. Zones must cover the file
+  exactly without overlapping. Leave `zones` out for one full-height zone per face.
+* **`split_rows`** (optional) is a shortcut that cuts every face into equal rows, named in order.
+* **`"mirror": true`** on a face flips that side in the exported file only. Use it for panels
+  wired mirrored.
+* **`cabinet`** is only used for the optional grid lines (**⋯ → Cabinet grid**). The built-in
+  sizes are guesses: 192 × 192 for the booth, 320 × 320 for the column and corner.
+* Older files that list the booth's sides under `"zones"` (name, width, facing) still work.
+* A broken `layouts.json` never stops the app. Bad entries are skipped with a warning, and the
+  built-in layouts are always available.
 
 ## Adding video later
 
@@ -165,6 +200,19 @@ python -m pytest tests
 `tests/test_real_drag.py` drags with a real mouse pointer under Xvfb. It needs Linux, `xvfb-run` and
 `pip install python-xlib`, and is skipped elsewhere.
 Each was checked by putting the bug back and watching its test fail.
+
+## Changes in 1.3.0
+
+* New shapes: **Column (4 sides)**, 1280 × 960, and **Corner (2 sides)**, 640 × 1920. Each has
+  its own 3D preview and camera buttons.
+* Split versions as separate layouts: **Column, sides 1+2 / 3+4**, **Column, sides 2+3 / 4+1**
+  (*Sides 4+1* wraps across the file's edges) and **Corner, top/bottom halves** (four quarters).
+* Images can span any group of zones that forms a rectangle: neighbouring column sides including
+  4+1, the top or bottom half across the corner, or a full-height corner side.
+* Tall shapes get a window arrangement with a full-height editor.
+* `layouts.json` gains `faces`, rectangular `zones` and `split_rows`. Older files still load.
+* The packaged-app self-test (`--smoke-test`) now renders and exports every built-in layout, and
+  the real-mouse drag test also drags into the corner's bottom-right quarter.
 
 ## Changes in 1.2.1
 
@@ -211,13 +259,13 @@ Each was checked by putting the bug back and watching its test fail.
 
 ```
 main.py              entry point
-booth/layout.py      zone definitions + layouts.json loading
+booth/layout.py      faces, zones, spans (incl. wrapping) + built-in shapes + layouts.json
 booth/media.py       MediaSource / ImageSource / cache (video plugs in here)
 booth/model.py       placements, spans, fit modes, undo/redo
 booth/compositor.py  renders the 960×384 output
 booth/canvas.py      drop-zone editor
 booth/bucket.py      folder thumbnail browser
-booth/mockup.py      3D booth preview (QPainter, no GPU needed)
+booth/mockup.py      3D preview of any shape (QPainter, no GPU needed)
 booth/mainwindow.py  window, toolbar, export
 booth/smoke.py       --smoke-test self-check for packaged builds
 tests/               pytest suite (incl. one test per review finding)

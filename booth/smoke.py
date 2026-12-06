@@ -78,6 +78,22 @@ def run_smoke_test(log_path: str | None = None) -> int:
         check(win.write_output(jpg) and QImage(jpg).size() == out.size(), "export JPEG")
         mock = os.path.join(tmp, "mockup.png")
         check(win.write_mockup(mock, QSize(640, 360)) and QImage(mock).width() == 640, "save mockup")
+
+        # Every shape: one colour per zone lands in that zone's area (wrapping zones too).
+        palette = [(255, 0, 0), (0, 200, 0), (0, 0, 255), (255, 200, 0), (200, 0, 200), (0, 200, 200)]
+        swatches = [make(f"zone{i}.png", 40, 40, c) for i, c in enumerate(palette)]
+        for li, lay in enumerate(win.layouts):
+            win._on_layout_chosen(li)
+            win.comp.place_many(swatches[:lay.zone_count], 0)
+            out = win.output_image()
+            ok = out.size() == QSize(lay.width, lay.height)
+            for z in range(lay.zone_count):
+                for piece in lay.zone_pieces(z):
+                    c = piece.center()
+                    ok = ok and _near(QColor(out.pixel(c.x(), c.y())), palette[z])
+            path = os.path.join(tmp, f"layout{li}.png")
+            ok = ok and win.write_output(path) and QImage(path).size() == out.size()
+            check(ok, f"layout {lay.label}: {lay.zone_count} zones render and export")
         win.close()
     except Exception:
         failures.append("exception")

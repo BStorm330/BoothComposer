@@ -18,14 +18,37 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWi
 from . import theme
 from .layout import BoothLayout
 
-VIEW_PRESETS = [
-    ("Left", 90.0, 8.0),
-    ("¾ Left", 38.0, 14.0),
-    ("Front", 0.0, 10.0),
-    ("¾ Right", -38.0, 14.0),
-    ("Right", -90.0, 8.0),
-]
 DEFAULT_VIEW = (32.0, 14.0)
+
+
+def _face_button_label(name: str) -> str:
+    return name[:-5] if name.lower().endswith(" side") else name
+
+
+def view_presets(layout: BoothLayout) -> list[tuple[str, float, float]]:
+    """Camera buttons for a layout: one straight-on view per face, plus angled
+    views between faces when there are few enough to fit (booth, corner)."""
+    faces = layout.faces
+    out: list[tuple[str, float, float]] = []
+    for i, f in enumerate(faces):
+        out.append((_face_button_label(f.name), -f.facing, 8.0))
+        if i + 1 < len(faces) and len(faces) <= 3:
+            g = faces[i + 1]
+            if len(faces) == 2:
+                label = "Corner"
+            else:
+                outer = f if i == 0 else g
+                label = "¾ " + _face_button_label(outer.name)
+            out.append((label, -(f.facing + g.facing) / 2, 14.0))
+    return out
+
+
+def default_view(layout: BoothLayout) -> tuple[float, float]:
+    """Start looking at the first corner, so two faces are in view."""
+    faces = layout.faces
+    if len(faces) >= 2:
+        return (-(faces[0].facing + faces[1].facing) / 2, 10.0 if layout.portrait else 14.0)
+    return (0.0, 10.0)
 
 
 @dataclass
@@ -56,7 +79,7 @@ def render_booth(p: QPainter, rect: QRectF, layout: BoothLayout, composite: QIma
     pts = [(0.0, 0.0)]
     defs = []
     x = z = 0.0
-    for i, zone in enumerate(layout.zones):
+    for i, zone in enumerate(layout.faces):
         phi = math.radians(zone.facing)
         dx, dz = math.cos(phi), -math.sin(phi)
         x2, z2 = x + dx * zone.width, z + dz * zone.width
@@ -134,7 +157,7 @@ def render_booth(p: QPainter, rect: QRectF, layout: BoothLayout, composite: QIma
     edge_pen.setCosmetic(True)
     for face in faces:
         poly = QPolygonF(face.screen)
-        zone = layout.zones[face.zone]
+        zone = layout.faces[face.zone]
         if face.facing_camera and not composite.isNull():
             tex = composite.copy(zone.x, 0, zone.width, layout.height)
             src = QPolygonF([QPointF(0, 0), QPointF(zone.width, 0),
@@ -175,7 +198,8 @@ def render_booth(p: QPainter, rect: QRectF, layout: BoothLayout, composite: QIma
     cap_center = to_cam(cx, H, cz)
     up_cam = rot(0.0, 1.0, 0.0)
     view = (-cap_center[0], -cap_center[1], dist - cap_center[2])
-    if up_cam[0] * view[0] + up_cam[1] * view[1] + up_cam[2] * view[2] > 0:
+    has_top = len(layout.faces) >= 3  # booth table / column top; a bare corner has none
+    if has_top and up_cam[0] * view[0] + up_cam[1] * view[1] + up_cam[2] * view[2] > 0:
         poly = QPolygonF([q[0] for q in top])
         p.setBrush(QColor("#1a1c20"))
         p.setPen(QPen(QColor("#3a3f47"), 1.2))
@@ -190,7 +214,7 @@ class BoothMockup(QWidget):
         super().__init__(parent)
         self.layout_ = layout
         self._composite = QImage()
-        self.yaw, self.pitch = DEFAULT_VIEW
+        self.yaw, self.pitch = default_view(layout)
         self.zoom = 1.0
         self.seams = False  # show the image only; cabinet seams are an editor-only option
         self._last = None
@@ -204,7 +228,11 @@ class BoothMockup(QWidget):
         return QSize(560, 420)
 
     def set_layout(self, layout: BoothLayout) -> None:
+        changed = layout != self.layout_
         self.layout_ = layout
+        if changed:  # a different shape: start from its own default angle
+            self.zoom = 1.0
+            self.set_view(*default_view(layout))
         self.update()
 
     def set_composite(self, img: QImage) -> None:
@@ -269,7 +297,7 @@ class BoothMockup(QWidget):
 
     def mouseDoubleClickEvent(self, _e) -> None:
         self.zoom = 1.0
-        self.set_view(*DEFAULT_VIEW)
+        self.set_view(*default_view(self.layout_))
 
     def wheelEvent(self, e) -> None:
         steps = e.angleDelta().y() / 120.0
@@ -285,18 +313,18 @@ class MockupPanel(QWidget):
     def __init__(self, layout: BoothLayout, parent: QWidget | None = None):
         super().__init__(parent)
         self.view = BoothMockup(layout)
-        title = QLabel("Booth preview")
+        title = QLabel("3D preview")
         title.setObjectName("panelTitle")
         head = QHBoxLayout()
         head.setContentsMargins(0, 0, 0, 0)
         head.setSpacing(4)
         head.addWidget(title)
         head.addStretch(1)
-        for label, yaw, pitch in VIEW_PRESETS:
-            b = QToolButton(text=label)
-            b.setToolTip(f"View the booth from the {label.lower()}")
-            b.clicked.connect(lambda _=False, y=yaw, pt=pitch: self._preset(y, pt))
-            head.addWidget(b)
+        self._preset_row = QHBoxLayout()
+        self._preset_row.setSpacing(4)
+        head.addLayout(self._preset_row)
+        self._preset_buttons: list[QToolButton] = []
+        self._build_presets(layout)
         head.addSpacing(6)
         self.spin_btn = QToolButton(text="⟳ Spin")
         self.spin_btn.setCheckable(True)
@@ -318,7 +346,27 @@ class MockupPanel(QWidget):
         self.spin_btn.setChecked(False)
         self.view.set_view(yaw, pitch)
 
+    def _build_presets(self, layout: BoothLayout) -> None:
+        for b in self._preset_buttons:
+            self._preset_row.removeWidget(b)
+            b.hide()
+            b.setParent(None)  # gone at once, not at the next event-loop pass
+            b.deleteLater()
+        self._preset_buttons = []
+        for label, yaw, pitch in view_presets(layout):
+            b = QToolButton(text=label)
+            b.setToolTip(f"View from {label}" if not label.startswith(("¾", "Corner"))
+                         else "Angled view showing two sides")
+            b.clicked.connect(lambda _=False, y=yaw, pt=pitch: self._preset(y, pt))
+            self._preset_row.addWidget(b)
+            self._preset_buttons.append(b)
+
+    def preset_labels(self) -> list[str]:
+        return [b.text() for b in self._preset_buttons]
+
     def set_layout(self, layout: BoothLayout) -> None:
+        if layout != self.view.layout_:
+            self._build_presets(layout)
         self.view.set_layout(layout)
 
     def set_composite(self, img: QImage) -> None:

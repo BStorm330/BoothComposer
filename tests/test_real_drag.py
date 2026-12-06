@@ -22,7 +22,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 @pytest.mark.skipif(sys.platform == "win32" or not shutil.which("xvfb-run"),
                     reason="needs Linux with xvfb-run")
-def test_real_pointer_drag_from_bucket_lands_in_zone(tmp_path):
+@pytest.mark.parametrize("layout_name, zone", [("DJ Booth", 0), ("Corner, top/bottom halves", 3)])
+def test_real_pointer_drag_from_bucket_lands_in_zone(tmp_path, layout_name, zone):
     pytest.importorskip("Xlib")
     media = tmp_path / "media"
     media.mkdir()
@@ -33,7 +34,7 @@ def test_real_pointer_drag_from_bucket_lands_in_zone(tmp_path):
     app = os.path.join(HERE, "realdrag", "app_side.py")
     driver = os.path.join(HERE, "realdrag", "driver.py")
     env = {k: v for k, v in os.environ.items() if k != "QT_QPA_PLATFORM"}
-    script = (f'"{sys.executable}" "{app}" "{out}" "{media}" & APP=$!; '
+    script = (f'"{sys.executable}" "{app}" "{out}" "{media}" "{layout_name}" {zone} & APP=$!; '
               f'"{sys.executable}" "{driver}" "{out}"; wait $APP')
     subprocess.run(["xvfb-run", "-a", "-s", "-screen 0 1600x1000x24", "bash", "-c", script],
                    env=env, timeout=90, capture_output=True)
