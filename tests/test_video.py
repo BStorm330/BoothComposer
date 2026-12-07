@@ -3,6 +3,7 @@ import os
 import shutil
 import statistics
 import subprocess
+import sys
 import time
 from fractions import Fraction
 
@@ -224,22 +225,65 @@ def test_live_playback_keeps_up_without_blocking(qapp, tmp_path, monkeypatch):
     lib.clear()
 
 
-def test_edited_clip_is_reloaded_and_file_stays_replaceable(qapp, tmp_path):
-    """Video stays open while it plays. It must not stop an editor saving over
-    it (the real check is on Windows, where open files are normally locked)."""
+def replace_like_windows(src: str, dst: str) -> None:
+    """os.replace, but refuse the way Windows does when ``dst`` is still open.
+
+    Windows won't replace a file that any program has open, whatever sharing
+    flags it used. Linux would allow it, so emulate the rule here and every
+    platform checks the same thing: the app has really let go of the file.
+    """
+    if sys.platform.startswith("linux"):
+        target = os.path.realpath(dst)
+        for fd in os.listdir("/proc/self/fd"):
+            try:
+                link = os.path.realpath(os.readlink(f"/proc/self/fd/{fd}"))
+            except OSError:
+                continue
+            if link == target:
+                raise PermissionError(13, "file is open (Windows would refuse)", dst)
+    os.replace(src, dst)
+
+
+def test_paused_clip_lets_go_of_its_file(qapp, tmp_path):
     path = make_clip(tmp_path / "clip.mp4", n=10, colour=lambda i: (255, 0, 0))
     lib = MediaLibrary()
     src = lib.get(path)
-    src.frame(0.1, live=True)  # read-ahead thread has the file open too
-    assert near(px(src.frame(0.1), 5, 5), (255, 0, 0))
+    shown = src.frame(0.1)
+    assert near(px(shown, 5, 5), (255, 0, 0)) and src.is_open
+    src.frame(0.1, live=True)                # playing: read-ahead holds the file
+    assert lib.release_idle(0) == 0 and src.is_open
+    src.stop_live()
+    assert lib.release_idle(0) == 1 and not src.is_open
+    # The paused frame is kept: showing it again doesn't reopen the file.
+    assert src.frame(0.1).cacheKey() == shown.cacheKey() and not src.is_open
+    # So an editor can save over the clip, and the app picks up the new version.
     new = make_clip(tmp_path / "new.mp4", n=10, colour=lambda i: (0, 0, 255))
-    retry_while_locked(lambda: os.replace(new, path))
+    retry_while_locked(lambda: replace_like_windows(new, path))
     t = time.time() + 2
     os.utime(path, (t, t))
     again = lib.get(path)
-    assert again is not src
-    assert near(px(again.frame(0.1), 5, 5), (0, 0, 255))
+    assert again is not src and near(px(again.frame(0.1), 5, 5), (0, 0, 255))
+    # A different frame reopens the file quietly.
+    assert near(px(again.frame(0.5), 5, 5), (0, 0, 255)) and again.is_open
     lib.clear()
+
+
+def test_window_lets_go_of_clips_when_paused(qapp, window, tmp_path):
+    path = make_clip(tmp_path / "clip.mp4", n=30, colour=lambda i: (255, 0, 0))
+    window.comp.place(path, 1)
+    src = window.library.get(path)
+    assert near(px(window._design, 480, 190), (255, 0, 0))
+    assert wait_for(qapp, lambda: not src.is_open, timeout=4)   # about a second after last use
+    window.play()
+    pump(qapp, 1.6)
+    assert src.is_open                                          # never while playing
+    window.pause()
+    assert wait_for(qapp, lambda: not src.is_open, timeout=4)
+    new = make_clip(tmp_path / "new.mp4", n=30, colour=lambda i: (0, 0, 255))
+    retry_while_locked(lambda: replace_like_windows(new, path))
+    t = time.time() + 2
+    os.utime(path, (t, t))
+    assert wait_for(qapp, lambda: near(px(window._design, 480, 190), (0, 0, 255)), timeout=5)
 
 
 # ------------------------------------------------------------------- window

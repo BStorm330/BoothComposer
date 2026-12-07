@@ -18,6 +18,7 @@ import math
 import os
 import sys
 import threading
+import time
 from fractions import Fraction
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
@@ -49,6 +50,7 @@ EPS = 0.001          # seconds: absorbs rounding when frame times line up exactl
 SEEK_GAP = 2.0       # read forward up to this far instead of seeking
 LIVE_AHEAD = 0.5     # seconds decoded ahead of the playhead while playing
 LIVE_BUDGET = 160 * 1024 * 1024  # bytes of read-ahead frames per clip, at most
+RELEASE_AFTER = 1.0  # seconds unused before a paused clip's file is closed
 
 
 def fps_value(label: str) -> Fraction:
@@ -90,12 +92,12 @@ def _long_path(path: str) -> str:
 
 
 def open_shared(path: str):
-    """Open a file for reading without locking it.
+    """Open a file for reading with every Windows sharing flag.
 
-    Windows normally stops other programs from saving over, renaming or
-    deleting a file while it is open, and a video stays open while it plays.
-    Opening it with every sharing flag means an editor can still re-render
-    the clip in place; the app notices the change and reloads it.
+    That lets other programs write to or delete the file while it's open.
+    Windows still refuses to *replace* an open file by renaming another one
+    over it (how many editors save), so clips are also closed whenever they
+    aren't being read: see ``VideoSource.release_if_idle``.
     """
     if sys.platform != "win32":
         return open(path, "rb")
@@ -241,6 +243,8 @@ class VideoSource(MediaSource):
         self._reader: _Reader | None = _Reader(path)
         self._live: _Live | None = None
         self._last_live: QImage | None = None
+        self._held: tuple[float, float, QImage] | None = None  # last frame, kept when the file is closed
+        self._last_used = time.monotonic()
         try:
             self._probe(decode_limit, box)
         except Exception:
@@ -308,6 +312,7 @@ class VideoSource(MediaSource):
 
     # --------------------------------------------------------------- frames
     def frame(self, t: float = 0.0, live: bool = False) -> QImage:
+        self._last_used = time.monotonic()
         if live:
             img = self._live_frame(t)
             if img is not None:
@@ -361,9 +366,13 @@ class VideoSource(MediaSource):
         return (self._time(f), f) if f is not None else None
 
     def _exact(self, tc: float) -> QImage:
-        if self._reader is None:  # closed earlier (e.g. after playback): reopen quietly
+        if self._reader is None:  # file closed while idle
+            held = self._held
+            if held is not None and held[0] <= tc + EPS and tc + EPS < held[1]:
+                return held[2]  # same frame as before: no need to reopen the file
             self._reader = _Reader(self.path)
             self._cur, self._nxt, self._eof = None, None, False
+        self._held = None
         cur, nxt = self._cur, self._nxt
         in_cur = cur is not None and cur[0] <= tc + EPS and (
             (nxt is None and self._eof) or (nxt is not None and tc + EPS < nxt[0]))
@@ -420,6 +429,30 @@ class VideoSource(MediaSource):
         if live is not None:
             live.stop()
 
+    @property
+    def is_open(self) -> bool:
+        return self._reader is not None or self._live is not None
+
+    def release_if_idle(self, idle: float = RELEASE_AFTER) -> bool:
+        """Close the file if nothing has asked for a frame for ``idle`` seconds
+        (never while playing). The frame on screen is kept, so a paused editor
+        doesn't reopen the file until it needs a different frame. On Windows
+        this is what lets an editor save over the clip."""
+        if self._live is not None:
+            return False
+        with self._lock:
+            if self._reader is None or time.monotonic() - self._last_used < idle:
+                return False
+            cur, nxt = self._cur, self._nxt
+            if cur is not None and self._cur_img is not None and self._cur_img[0] is cur[1]:
+                end = nxt[0] if nxt is not None else (math.inf if self._eof else cur[0] + 1.0 / self.fps)
+                self._held = (cur[0], end, self._cur_img[1])
+            self._reader.close()
+            self._reader = None
+            self._cur = self._nxt = None
+            self._cur_img = None
+            return True
+
     def close(self) -> None:
         self.stop_live()
         with self._lock:
@@ -428,6 +461,7 @@ class VideoSource(MediaSource):
                 self._reader = None
             self._cur = self._nxt = None
             self._cur_img = None
+            self._held = None
 
 
 class _Live:

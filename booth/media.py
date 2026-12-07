@@ -144,6 +144,10 @@ class MediaSource:
     def stop_live(self) -> None:
         """Playback stopped: release any read-ahead."""
 
+    def release_if_idle(self, idle: float) -> bool:
+        """Close files not used for ``idle`` seconds. Stills hold none."""
+        return False
+
     def close(self) -> None:
         """Release files and memory. The source may be reopened later."""
 
@@ -232,6 +236,11 @@ class MediaLibrary:
         """Playback paused: stop every clip's read-ahead."""
         for _, src in self._cache.values():
             src.stop_live()
+
+    def release_idle(self, idle: float) -> int:
+        """Close the files of clips unused for ``idle`` seconds (0 = all that
+        aren't playing). Returns how many were closed."""
+        return sum(1 for _, src in self._cache.values() if src.release_if_idle(idle))
 
     @property
     def cached_bytes(self) -> int:

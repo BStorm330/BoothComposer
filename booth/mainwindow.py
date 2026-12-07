@@ -79,6 +79,11 @@ class MainWindow(QMainWindow):
         self._tick.timeout.connect(self._on_tick)
         self._scrub_timer = QTimer(self, singleShot=True, interval=0)
         self._scrub_timer.timeout.connect(self.refresh_render)
+        # Close clip files soon after they're last read, so other programs can
+        # save over them (Windows won't replace a file that's open).
+        self._release_timer = QTimer(self, interval=500)
+        self._release_timer.timeout.connect(lambda: self.library.release_idle(video.RELEASE_AFTER))
+        self._release_timer.start()
 
         # Re-render when a placed file changes on disk. Directories are watched
         # too, because many editors save by writing a new file and renaming it.
@@ -394,9 +399,14 @@ class MainWindow(QMainWindow):
         self._source_timer.start()
 
     def changeEvent(self, e) -> None:
-        # Network drives don't always report changes: re-check on refocus.
-        if e.type() == QEvent.ActivationChange and self.isActiveWindow() and self.comp.placements:
-            self._schedule_source_refresh()
+        if e.type() == QEvent.ActivationChange:
+            if self.isActiveWindow():
+                # Network drives don't always report changes: re-check on refocus.
+                if self.comp.placements:
+                    self._schedule_source_refresh()
+            elif not self._playing:
+                # Off to another app (maybe to re-render a clip): let go of the files now.
+                self.library.release_idle(0)
         super().changeEvent(e)
 
     def _update_status(self) -> None:

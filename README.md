@@ -155,8 +155,10 @@ EXPORT** badge marks the zone.
   exactly, so it may take longer than real time on a slow PC but never drops frames.
 * **Colours and rotation.** Phone clips are turned upright. Each clip is read with the colour
   matrix it is tagged with; untagged clips get what players assume (BT.709 for HD, BT.601 for SD).
-* **Edit clips in place.** Clips aren't locked while open, so you can re-render one from your
-  editor over the same file. The app notices and reloads it.
+* **Edit clips in place.** A paused clip's file is closed about a second after it was last read,
+  and immediately when you switch to another app. You can re-render the clip over the same file;
+  the app notices and reloads it. While playing, the files are in use, and Windows may refuse to
+  save over them, so pause first.
 * H.264 needs an even width and height. All built-in layouts are even; a custom odd-sized layout
   can still export images.
 
@@ -250,6 +252,8 @@ Each was checked by putting the bug back and watching its test fail.
 * Bucket thumbnails keep their shape. Very wide or tall files used to squeeze the other
   thumbnails and cut off their names.
 * `run.bat` installs new requirements (PyAV) into an existing set-up automatically.
+* Paused clips let go of their files, so other programs can save over them (Windows refuses to
+  replace a file that's open).
 * The packaged self-test now also writes, plays, scrubs and exports a clip.
 
 ## Changes in 1.4.0
