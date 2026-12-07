@@ -115,3 +115,27 @@ def _drag_log_in_tmp(tmp_path, monkeypatch):
     from booth.dragdiag import LOG
     monkeypatch.setattr(LOG, "path", str(tmp_path / "drag_log.txt"))
     LOG.reset()
+
+
+@pytest.fixture(autouse=True)
+def windows_replace_rule(monkeypatch):
+    """Windows won't replace a file that is open anywhere; Linux will. On Linux,
+    make os.replace refuse the same way when this process still has the target
+    open, so Windows-only failures show up here and not first on the build."""
+    if not sys.platform.startswith("linux") or not os.path.isdir("/proc/self/fd"):
+        yield
+        return
+    real = os.replace
+
+    def replace(src, dst, *args, **kwargs):
+        target = os.path.realpath(os.fspath(dst))
+        for fd in os.listdir("/proc/self/fd"):
+            try:
+                if os.path.realpath(os.readlink(f"/proc/self/fd/{fd}")) == target:
+                    raise PermissionError(13, "file is open (Windows would refuse)", os.fspath(dst))
+            except OSError as exc:
+                if isinstance(exc, PermissionError):
+                    raise
+        return real(src, dst, *args, **kwargs)
+    monkeypatch.setattr(os, "replace", replace)
+    yield

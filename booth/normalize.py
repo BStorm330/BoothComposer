@@ -439,6 +439,22 @@ def thumbnail(img: Image.Image, side: int = 256) -> Image.Image:
     return t
 
 
+def _replace(tmp: Path, out: Path, timeout: float = 3.0) -> None:
+    """Move the finished file into place. On Windows this fails while any
+    program has ``out`` open, including a virus scanner glancing at a file
+    that was just written, so retry briefly before giving up."""
+    import time
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            os.replace(tmp, out)
+            return
+        except PermissionError:
+            if time.monotonic() > deadline:
+                raise PermissionError(f"{out.name} is open in another program") from None
+            time.sleep(0.1)
+
+
 def _save(img: Image.Image, fmt: str, out: Path, quality: int) -> None:
     tmp = out.with_name(out.name + ".part")
     kw = {}
@@ -450,7 +466,7 @@ def _save(img: Image.Image, fmt: str, out: Path, quality: int) -> None:
         kw["compress_level"] = 6
     try:
         img.save(tmp, fmt, **kw)
-        os.replace(tmp, out)
+        _replace(tmp, out)
     finally:
         if tmp.exists():
             try:

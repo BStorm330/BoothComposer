@@ -1,5 +1,6 @@
 """Batch page and the normalize tool (ported from image_formatter.py)."""
 import hashlib
+import os
 import struct
 import zlib
 from pathlib import Path
@@ -226,8 +227,12 @@ def test_face_check_shrinks_before_turning(qapp, monkeypatch):
     assert seen == [(1024, 683), (683, 1024), (1024, 683), (683, 1024)]
 
 
+def size_of(path):
+    with Image.open(path) as im:  # closed again: Windows can't replace a file that's open
+        return im.size
+
+
 def test_approved_rotation_and_crop_are_applied_together(qapp, src, tmp_path):
-    bars(src / "side.png", 600, 800, 0)
     im = Image.new("RGB", (600, 800), (0, 0, 0))
     im.paste((10, 200, 30), (100, 0, 500, 800))   # pillarboxed portrait
     im.save(src / "side.png")
@@ -235,11 +240,10 @@ def test_approved_rotation_and_crop_are_applied_together(qapp, src, tmp_path):
     det.detect = lambda img: (90, 1)
     opts = N.Options()
     res = run(src / "side.png", tmp_path, opts, detector=det)
-    out = Image.open(res.out)
-    assert out.size == (800, 400)                    # turned to landscape, then the bars cropped
+    assert not res.error and size_of(res.out) == (800, 400)   # turned to landscape, then the bars cropped
     assert "Rotated 90° clockwise (approved)" in res.actions
     res = run(src / "side.png", tmp_path, opts, detector=det, accept=lambda s: (False, True))
-    assert Image.open(res.out).size == (400, 800)    # crop only
+    assert not res.error and size_of(res.out) == (400, 800)   # crop only (and the rerun overwrote it)
 
 
 # ---------------------------------------------------------------------- the page
@@ -377,3 +381,25 @@ def test_restart_asks_before_discarding_reviews(qapp, window, src, monkeypatch):
     monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.No))
     p.start()
     assert p._phase == "review" and len(p.cards) == 1
+
+
+def test_writes_retry_while_windows_holds_the_file(qapp, src, tmp_path, monkeypatch):
+    """A virus scanner glancing at a just-written file makes Windows refuse
+    the swap for a moment: retry. A file kept open (say, in a viewer) is
+    reported in the log instead of crashing the run."""
+    Image.new("RGBA", (20, 20), (1, 2, 3, 100)).save(src / "a.png")
+    real, calls = os.replace, []
+
+    def flaky(a, b):
+        calls.append(b)
+        if len(calls) <= 2:
+            raise PermissionError(13, "in use")
+        return real(a, b)
+    monkeypatch.setattr(os, "replace", flaky)
+    res = run(src / "a.png", tmp_path)
+    assert not res.error and res.out.exists() and len(calls) == 3
+    monkeypatch.setattr(os, "replace", lambda a, b: (_ for _ in ()).throw(PermissionError(13, "in use")))
+    monkeypatch.setattr(N, "_replace", lambda tmp, out, timeout=0.2, _r=N._replace: _r(tmp, out, 0.2))
+    res = run(src / "a.png", tmp_path)
+    assert res.error and "a.bmp is open in another program" in res.error
+    assert not list((tmp_path / "out").glob("*.part"))    # no half-written leftovers
