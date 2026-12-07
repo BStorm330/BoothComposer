@@ -36,10 +36,30 @@ def wait_for(app, cond, timeout: float = 3.0) -> bool:
     return cond()
 
 
+def retry_while_locked(action, timeout=5.0):
+    """Run a file write, retrying while Windows reports the file as in use.
+
+    On Windows a file can't be written or renamed over while another program
+    (the virus scanner, the search indexer) briefly has it open. Image editors
+    retry their saves for the same reason, so the tests do too.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            if action() is not False:
+                return
+            problem = "save failed"
+        except PermissionError as exc:
+            problem = exc
+        if time.monotonic() > deadline:
+            raise AssertionError(f"file stayed locked for {timeout}s: {problem}")
+        time.sleep(0.1)
+
+
 def solid(path, w, h, rgb, alpha=255) -> str:
     img = QImage(w, h, QImage.Format_ARGB32)
     img.fill(QColor(*rgb, alpha))
-    assert img.save(str(path))
+    retry_while_locked(lambda: img.save(str(path)))
     return str(path)
 
 

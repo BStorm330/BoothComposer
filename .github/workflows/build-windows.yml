@@ -1,12 +1,12 @@
 # Builds BoothComposer.exe on a real Windows machine on every push.
-# Download it from the run's "Artifacts" section, or push a tag like v1.1.0
-# to get a GitHub Release with the .exe attached.
+# Download it from the run's "Artifacts" section, or publish a release with a
+# tag like v1.3.0 (or V1.3.0) to get the .exe attached to the release.
 name: Windows build
 
 on:
   push:
     branches: [main, master]
-    tags: ["v*"]
+    tags: ["v*", "V*"]
   pull_request:
   workflow_dispatch:
 
@@ -18,9 +18,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -67,14 +67,14 @@ jobs:
           Copy-Item dist\BoothComposer.exe, layouts.json, README.md release\
           Compress-Archive -Path release\* -DestinationPath BoothComposer-windows.zip -Force
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: BoothComposer-windows
           path: release/
           if-no-files-found: error
 
       - name: Attach to GitHub release (version tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/V')
         uses: softprops/action-gh-release@v2
         with:
           files: BoothComposer-windows.zip

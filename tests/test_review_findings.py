@@ -13,7 +13,7 @@ from booth.compositor import Compositor
 from booth.layout import BoothLayout, Face, default_layout, load_layouts
 from booth.media import ImageSource, MediaLibrary, normalize_image
 from booth.model import FIT_FIT, FIT_STRETCH, Composition
-from conftest import halves, logo_with_alpha, near, pump, px, solid, wait_for
+from conftest import halves, logo_with_alpha, near, pump, px, retry_while_locked, solid, wait_for
 
 
 # --- High: @2x artwork filled only a quarter of its zone -------------------------
@@ -34,7 +34,7 @@ def test_at2x_artwork_fills_whole_zone(qapp, tmp_path):
 def _replace_atomically(src_path: str, rgb) -> None:
     tmp = src_path + ".tmp.png"
     solid(tmp, 64, 64, rgb)
-    os.replace(tmp, src_path)  # how many editors save
+    retry_while_locked(lambda: os.replace(tmp, src_path))  # how many editors save
     t = time.time() + 2
     os.utime(src_path, (t, t))
 
