@@ -7,7 +7,7 @@ import re
 from PySide6.QtCore import (QFileSystemWatcher, QMimeData, QObject, QPoint, QRect, QRunnable, QSize,
                             QStandardPaths, Qt, QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import QBrush, QColor, QDrag, QFont, QIcon, QImage, QImageReader, QPainter, QPixmap
-from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMenu,
                                QListWidgetItem, QSlider, QToolButton, QVBoxLayout, QWidget)
 
 from . import theme
@@ -226,6 +226,7 @@ class MediaBucket(QWidget):
     folderChanged = Signal(str)
     statusMessage = Signal(str)
     refreshed = Signal()  # folder re-read: the main window re-checks placed files too
+    normalizeRequested = Signal(str)  # right-click → normalize a folder on the Batch page
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -289,6 +290,8 @@ class MediaBucket(QWidget):
 
         self.list = ThumbList()
         self.list.itemActivated.connect(self._on_activated)
+        self.list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self._context_menu)
         self.list.backRequested.connect(self.go_up)
         self.list.dragFailed.connect(lambda m: self.statusMessage.emit(m))
         self.empty_hint = QLabel("Pick a folder with Browse…, or drag a folder here from File Explorer.\n"
@@ -460,6 +463,24 @@ class MediaBucket(QWidget):
         self.list.setIconSize(QSize(size, size))
         fm = self.list.fontMetrics()
         self.list.setGridSize(QSize(size + 22, size + fm.height() + 18))
+
+    def context_menu(self, pos=None) -> QMenu:
+        """Right-click menu: normalize the folder under the pointer, or this one."""
+        menu = QMenu(self)
+        item = self.list.itemAt(pos) if pos is not None else None
+        if item is not None and item.data(DIR_ROLE):
+            sub = item.data(PATH_ROLE)
+            menu.addAction(f"Normalize “{os.path.basename(sub)}” for the LED player…",
+                           lambda: self.normalizeRequested.emit(sub))
+        if self._folder:
+            menu.addAction("Normalize this folder for the LED player…",
+                           lambda: self.normalizeRequested.emit(self._folder))
+        return menu
+
+    def _context_menu(self, pos) -> None:
+        menu = self.context_menu(pos)
+        if menu.actions():
+            menu.exec(self.list.viewport().mapToGlobal(pos))
 
     def _on_activated(self, item: QListWidgetItem) -> None:
         path = item.data(PATH_ROLE)

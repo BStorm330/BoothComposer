@@ -12,8 +12,8 @@ echo First run: setting up Python environment...
 ".venv\Scripts\python.exe" -m pip install -r requirements.txt || goto :fail
 
 :check
-rem Older set-ups predate video support: install anything new in requirements.txt.
-".venv\Scripts\python.exe" -c "import PySide6, av" >nul 2>nul
+rem Older set-ups predate video/batch support: install anything new in requirements.txt.
+".venv\Scripts\python.exe" -c "import PySide6, av, PIL, numpy, cv2, pillow_heif" >nul 2>nul
 if errorlevel 1 (
   echo Installing new requirements...
   ".venv\Scripts\python.exe" -m pip install -r requirements.txt || goto :fail

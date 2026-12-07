@@ -1,2 +1,6 @@
 PySide6>=6.6
 av>=14  # PyAV: FFmpeg video reading and H.264 writing
+Pillow>=10  # batch tool: reading and writing every image format
+numpy>=1.24
+opencv-python-headless>=4.8  # batch tool: face check for rotation suggestions
+pillow-heif>=0.16  # batch tool: iPhone/Android HEIC, HEIF and AVIF

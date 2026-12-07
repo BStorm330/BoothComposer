@@ -6,14 +6,15 @@ import sys
 from datetime import datetime
 from fractions import Fraction
 
-from PySide6.QtCore import (QByteArray, QElapsedTimer, QEvent, QFileSystemWatcher, QSettings, QSize, Qt,
+from PySide6.QtCore import (QByteArray, Signal, QElapsedTimer, QEvent, QFileSystemWatcher, QSettings, QSize, Qt,
                             QTimer)
 from PySide6.QtGui import QAction, QColor, QGuiApplication, QIcon, QImage, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (QColorDialog, QComboBox, QFileDialog, QFrame, QLabel, QMainWindow,
                                QMenu, QMessageBox, QProgressDialog, QSizePolicy, QSplitter, QStackedWidget,
-                               QToolBar, QToolButton, QVBoxLayout, QWidget)
+                               QButtonGroup, QHBoxLayout, QToolBar, QToolButton, QVBoxLayout, QWidget)
 
 from . import __version__, theme, video
+from .batchpage import BatchPage
 from .bucket import MediaBucket
 from .canvas import ZoneCanvas
 from .compositor import Compositor
@@ -109,6 +110,7 @@ class MainWindow(QMainWindow):
 
         self._build_toolbar()
         self._build_body()
+        self._build_pages()
         self._build_statusbar()
         self._restore_settings(start_folder)
         self._update_title()
@@ -213,8 +215,8 @@ class MainWindow(QMainWindow):
         if isinstance(btn, QToolButton):
             btn.setObjectName("primary")
 
-        open_folder = QAction(self, shortcut=QKeySequence.Open, triggered=lambda: self.bucket.browse())
-        self.addAction(open_folder)
+        self.act_open_folder = QAction(self, shortcut=QKeySequence.Open, triggered=lambda: self.bucket.browse())
+        self.addAction(self.act_open_folder)
         self.act_play = QAction("Play / pause", self, shortcut=QKeySequence(Qt.Key_Space),
                                 triggered=self.toggle_play)
         self.addAction(self.act_play)
@@ -265,7 +267,7 @@ class MainWindow(QMainWindow):
         lay = QVBoxLayout(holder)
         lay.setContentsMargins(8, 8, 8, 8)
         lay.addWidget(self.arrangement)
-        self.setCentralWidget(holder)
+        self.compose_page = holder
 
     def _arrange(self, portrait: bool) -> None:
         """Lay the panels out for a wide or a tall shape."""
@@ -306,6 +308,64 @@ class MainWindow(QMainWindow):
         sb.addPermanentWidget(self.zone_label)
         sb.addPermanentWidget(self.out_label)
 
+    # ------------------------------------------------------------------- pages
+    def _build_pages(self) -> None:
+        """Compose (the editor) and Batch (folder tools) as tabs above the toolbar."""
+        self.batch = BatchPage(self.settings, bucket_folder=lambda: self.bucket.folder)
+        self.batch.openInBucket.connect(self.show_in_bucket)
+        self.bucket.normalizeRequested.connect(self.open_batch_for)
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self.compose_page)
+        self.pages.addWidget(self.batch)
+        self.setCentralWidget(self.pages)
+
+        self.page_tabs = PageTabs([("Compose", "Build images and videos for the LED object"),
+                                   ("Batch", "Tools that work on a whole folder, like normalizing images")])
+        self.page_tabs.currentChanged.connect(self._on_page)
+        bar = QToolBar("Pages")
+        bar.setObjectName("pagesBar")
+        bar.setMovable(False)
+        bar.setFloatable(False)
+        bar.addWidget(self.page_tabs)
+        self.pages_bar = bar
+        self.insertToolBar(self.toolbar, bar)
+        self.insertToolBarBreak(self.toolbar)
+        # Shortcuts that only make sense on the Compose page.
+        self._compose_actions = [self.act_undo, self.act_redo, self.act_guides, self.act_cabinets,
+                                 self.act_preview, self.act_copy, self.act_export, self.act_open_folder,
+                                 self.act_play, self.act_start]
+
+    @property
+    def on_batch(self) -> bool:
+        return self.pages.currentWidget() is self.batch
+
+    def _on_page(self, index: int) -> None:
+        batch = index == 1
+        if batch:
+            self.pause()
+            self.batch.on_show()
+        self.pages.setCurrentIndex(index)
+        self.toolbar.setVisible(not batch)
+        for act in self._compose_actions:
+            act.setEnabled(not batch)
+        for w in (self.zone_label, self.out_label):
+            w.setVisible(not batch)
+        if not batch:
+            self.refresh_render()  # also restores Undo/Redo to what the composition allows
+
+    def show_page(self, name: str) -> None:
+        self.page_tabs.setCurrentIndex(1 if name == "batch" else 0)
+
+    def open_batch_for(self, folder: str) -> None:
+        """Bucket right-click → Normalize: open the Batch page on that folder."""
+        self.show_page("batch")
+        self.batch.open_folder(folder)
+
+    def show_in_bucket(self, folder: str) -> None:
+        """Batch → Open output in bucket."""
+        self.show_page("compose")
+        self.bucket.set_folder(folder)
+
     # ---------------------------------------------------------------- settings
     def _restore_settings(self, start_folder: str | None) -> None:
         s = self.settings
@@ -337,6 +397,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, e) -> None:
         self.pause()
+        self.batch.shutdown()
         s = self.settings
         s.setValue("video_fps", self.transport.rate_label)
         s.setValue("geometry", self.saveGeometry())
@@ -795,3 +856,36 @@ class MainWindow(QMainWindow):
         self.settings.setValue("export_folder", os.path.dirname(path))
         self.flash(f"Saved mockup → {path}", 10000)
         return True
+
+
+class PageTabs(QWidget):
+    """Compose | Batch switch: tab-styled toggle buttons (a QTabBar won't size
+    itself properly inside a toolbar)."""
+    currentChanged = Signal(int)
+
+    def __init__(self, tabs: list[tuple[str, str]], parent: QWidget | None = None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(2)
+        self.group = QButtonGroup(self)
+        self.group.setExclusive(True)
+        for i, (name, tip) in enumerate(tabs):
+            b = QToolButton()
+            b.setText(name)
+            b.setToolTip(tip)
+            b.setCheckable(True)
+            b.setObjectName("pageTab")
+            self.group.addButton(b, i)
+            lay.addWidget(b)
+        self.group.button(0).setChecked(True)
+        self.group.idToggled.connect(lambda i, on: on and self.currentChanged.emit(i))
+
+    def currentIndex(self) -> int:
+        return self.group.checkedId()
+
+    def setCurrentIndex(self, i: int) -> None:
+        self.group.button(i).setChecked(True)
+
+    def button(self, i: int) -> QToolButton:
+        return self.group.button(i)

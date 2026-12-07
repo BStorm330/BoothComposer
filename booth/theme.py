@@ -64,6 +64,35 @@ QFrame#panel {{ background: {PANEL.name()}; border: 1px solid {BORDER.name()}; b
 QLabel#panelTitle {{ font-weight: 600; color: {TEXT.name()}; }}
 QLabel#dim {{ color: {TEXT_DIM.name()}; }}
 QToolTip {{ background: {PANEL_2.name()}; color: {TEXT.name()}; border: 1px solid {BORDER.name()}; }}
+QPushButton:disabled {{ color: #59606c; border-color: {PANEL_2.name()}; }}
+QPushButton#primary {{
+    background: {ACCENT_DARK.name()}; color: white; font-weight: 600; border-color: {ACCENT.name()};
+    padding: 6px 16px;
+}}
+QPushButton#primary:hover {{ background: {ACCENT.name()}; color: #06222f; }}
+QPushButton#primary:disabled {{ background: {PANEL_2.name()}; color: #59606c; border-color: {PANEL_2.name()}; }}
+QToolBar#pagesBar {{ padding: 0 6px; spacing: 0; background: {BG.name()}; }}
+QToolButton#pageTab {{
+    background: transparent; color: {TEXT_DIM.name()}; padding: 7px 18px; border: none;
+    border-bottom: 2px solid transparent; border-radius: 0; font-weight: 600;
+}}
+QToolButton#pageTab:hover {{ color: {TEXT.name()}; background: transparent; border-color: transparent; }}
+QToolButton#pageTab:checked {{ color: {TEXT.name()}; background: transparent; border-bottom: 2px solid {ACCENT.name()}; }}
+QTabWidget::pane {{ border: 1px solid {BORDER.name()}; border-radius: 6px; top: -1px; background: {BG.name()}; }}
+QTabBar::tab {{
+    background: {PANEL.name()}; color: {TEXT_DIM.name()}; padding: 6px 14px; border: 1px solid {BORDER.name()};
+    border-bottom: none; border-top-left-radius: 6px; border-top-right-radius: 6px; margin-right: 2px;
+}}
+QTabBar::tab:selected {{ color: {TEXT.name()}; background: {BG.name()}; }}
+QProgressBar {{
+    background: {BG.name()}; border: 1px solid {BORDER.name()}; border-radius: 5px; text-align: center;
+    min-height: 16px;
+}}
+QProgressBar::chunk {{ background: {ACCENT_DARK.name()}; border-radius: 4px; }}
+QPlainTextEdit {{ background: {BG.name()}; border: none; font-family: Consolas, monospace; }}
+QFrame#card {{ background: {PANEL.name()}; border: 1px solid {BORDER.name()}; border-radius: 8px; }}
+QFrame#card QLabel#thumb {{ background: #3a3f48; border-radius: 4px; }}
+QLabel#pageTitle {{ font-size: 17px; font-weight: 600; }}
 """
 
 

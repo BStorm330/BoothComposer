@@ -3,7 +3,8 @@
 A Windows desktop tool for building images and videos for LED objects that have several sides
 but are programmed as one screen: the DJ booths, 4-sided columns and outside corners. You drop a
 separate image or video onto each side (or let one span sides), preview it on a 3D model of the
-object and export the finished PNG, JPG or MP4 at the exact resolution.
+object and export the finished PNG, JPG or MP4 at the exact resolution. The **Batch** tab has tools
+that work on whole folders, starting with normalizing images for the LED player.
 
 ![Booth Composer](docs/screenshot.png)
 
@@ -162,6 +163,66 @@ EXPORT** badge marks the zone.
 * H.264 needs an even width and height. All built-in layouts are even; a custom odd-sized layout
   can still export images.
 
+## Batch page
+
+The tabs at the top switch between **Compose** (the editor) and **Batch** (tools that work on a
+whole folder). The Compose toolbar and its shortcuts are off while you're on Batch.
+
+![Batch page with the review grid](docs/batch.png)
+
+### Normalize images for the LED player
+
+Makes every image in a folder playable. This replaces the standalone `image_formatter.py` script:
+same rules, with the fixes below, and nothing to install.
+
+| The player accepts | |
+|---|---|
+| BMP | 8, 16, 24 or 32 bit |
+| PNG | 8, 16 or 24 bit, no transparency |
+| JPEG | RGB only |
+| Size | at most 4096 × 2160 |
+
+1. Pick the folder: **Browse…**, type or paste a path, **Use bucket folder**, or right-click in the
+   media bucket and choose **Normalize this folder…** (or a subfolder).
+2. Results go to an `output` folder inside it (**Change…** to pick another). Originals are never
+   changed, and every file ends up in the output, including copies of ones that were already
+   fine. Running again overwrites the previous results. If two files share a name (`photo.heic`
+   and `photo.jpg`), their outputs are `photo (heic).jpg` and `photo (jpg).jpg`.
+3. Tick the processes you want (remembered next time) and press **Start**:
+   * **Convert to BMP / PNG / JPEG.** Photos (HEIC, WebP, TIFF, JPEG 2000, CMYK or greyscale JPEG)
+     become RGB JPEG. Graphics, palettes, 1-bit and deep-colour PNGs become 24-bit PNG.
+     Anything with real transparency becomes 32-bit BMP. Transparency where every pixel is
+     opaque is dropped, so the file stays PNG.
+   * **Convert colour profiles to sRGB.** LED players ignore profiles, so Display P3 phone photos,
+     Adobe RGB and CMYK files would otherwise look washed out or wrong.
+   * **Apply EXIF rotation** to the pixels.
+   * **Suggest rotations from faces** and **Suggest cropping black borders**: these go to review.
+   * **Downscale** to fit 4096 × 2160.
+4. Files that need no decision are written straight away. Rotation and crop suggestions collect in
+   the **Review** grid, each showing before → after. Everything starts ticked: untick what you
+   don't want (or **Untick all**), then **Write reviewed files**. You can start reviewing while the
+   rest of the folder is still being analysed.
+5. **Open output in bucket** jumps back to Compose with the results in the bucket, ready to drag
+   into zones. The **Log** tab lists what happened to every file.
+
+The face check uses OpenCV's YuNet model, which ships inside the app (no download, works
+offline). If no face is found at any angle there's no suggestion, which keeps landscapes, logos
+and pets from being "corrected". The border check treats near-black edges as bars, so a photo or
+gradient with a very dark edge can get a crop suggestion. That's why crops go to review.
+
+Fixed compared with `image_formatter.py` 1.0.0:
+* 48-bit and 64-bit PNGs were copied as "unchanged" (Pillow reads them as ordinary RGB). The real
+  bit depth is now read from the file.
+* 16-bit greyscale TIFFs came out pure white. They're now scaled to 8 bits.
+* Colour profiles were dropped and never converted. They're now converted to sRGB.
+* A typed or pasted folder sent its output to the previous folder. The output now follows the folder.
+* Up to ~33 full-size photos were held in memory while waiting for an answer. Now each of the 3
+  workers holds one, and files waiting for review keep only a thumbnail.
+* Stop left a background thread stuck. Stopping is now clean, and you can start again straight away.
+* The face check turned full-size photos three times before shrinking them. It now shrinks first.
+* Re-running piled up "(1)" copies. It now overwrites the previous output.
+* Grey + transparency PNGs counted as supported though the spec says no alpha.
+
 ## Changing or adding layouts (`layouts.json`)
 
 The built-in shapes are listed above. To change one or add your own, edit `layouts.json`, either
@@ -227,8 +288,9 @@ name as a built-in one replaces it.
 * `booth/transport.py`: the play bar. `booth/mainwindow.py` runs the clock and the export.
 * Ideas for later: per-clip start offset, trim, speed and "play once", and other export formats
   (ProRes is already in the bundled FFmpeg).
-* Licence note: the packaged app includes FFmpeg built with x264, which is GPL-licensed. That's no
-  issue for in-house use. If you ever distribute the .exe outside your company, GPL terms apply.
+* Licence note: the packaged app includes FFmpeg built with x264 and libheif built with x265, both
+  GPL-licensed. That's no issue for in-house use. If you ever distribute the .exe outside your
+  company, GPL terms apply. The YuNet face model is MIT-licensed (`assets/models/LICENSE-yunet.txt`).
 
 ## Tests
 
@@ -238,11 +300,20 @@ python -m pytest tests
 ```
 
 `tests/test_review_findings.py` has one regression test per issue from the December 2026 review.
+`tests/test_batch.py` covers the Batch page and every normalize rule and fix above.
 `tests/test_video.py` covers video: exact frames, looping, colours both ways, rotation, playback
 that never blocks the window, MP4 export (frame count, mirrors, cancel) and video in the bucket.
 `tests/test_real_drag.py` drags with a real mouse pointer under Xvfb. It needs Linux, `xvfb-run` and
 `pip install python-xlib`, and is skipped elsewhere.
 Each was checked by putting the bug back and watching its test fail.
+
+## Changes in 1.6.0
+
+* **Batch page** (tabs at the top) with the first tool: **Normalize images for the LED player**, built
+  from `image_formatter.py` with its bugs fixed, a review grid instead of one pop-up per image,
+  and HEIC/OpenCV/face model bundled. See *Batch page* above.
+* Right-click in the media bucket → **Normalize this folder…**.
+* The packaged self-test now also normalizes a folder (HEIC, CMYK, transparency, downscale, crop).
 
 ## Changes in 1.5.0
 
@@ -328,6 +399,10 @@ booth/layout.py      faces, zones, spans (incl. wrapping) + built-in shapes + la
 booth/media.py       MediaSource / ImageSource / cache
 booth/video.py       VideoSource (PyAV/FFmpeg), read-ahead playback, MP4 writer
 booth/transport.py   play / scrub bar
+booth/batchpage.py   Batch page: tool list, Normalize panel, review grid
+booth/normalize.py   normalize rules (from image_formatter.py, with fixes)
+booth/facedetect.py  face-based rotation check (OpenCV YuNet)
+assets/models/       the YuNet face model (MIT licence)
 booth/model.py       placements, spans, fit modes, undo/redo
 booth/compositor.py  renders the output at any time t
 booth/canvas.py      drop-zone editor

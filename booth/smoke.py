@@ -100,6 +100,7 @@ def run_smoke_test(log_path: str | None = None) -> int:
             check(ok, f"layout {lay.label}: {lay.zone_count} zones render and export")
 
         _video_checks(win, tmp, check, lines)
+        _batch_checks(win, tmp, check, lines)
         win.close()
     except Exception:
         failures.append("exception")
@@ -170,3 +171,71 @@ def _video_checks(win, tmp: str, check, lines: list[str]) -> None:
         check(_near(a, red) and _near(b, blue), "MP4 frames show the right colours")
     finally:
         src.close()
+
+
+def _batch_checks(win, tmp: str, check, lines: list[str]) -> None:
+    """Batch page: normalize a folder of awkward files with the bundled libraries."""
+    import PIL
+    from PIL import Image
+    from . import normalize as N
+    from .facedetect import RotationDetector
+    try:
+        import cv2
+        cv = cv2.__version__
+    except Exception as exc:
+        cv = f"missing ({exc})"
+    lines.append(f"batch libraries: Pillow {PIL.__version__}, OpenCV {cv}, HEIC {'yes' if N.HEIF_OK else 'NO'}")
+    det = RotationDetector()
+    check(det.load(), f"face model loads ({det.error or 'ok'})")
+    check(det.detect(Image.new("RGB", (640, 480), (90, 90, 90))) == (None, 0), "no faces, no rotation suggestion")
+    check(N.HEIF_OK, "HEIC support bundled")
+
+    src = os.path.join(tmp, "batch_in")
+    os.makedirs(src, exist_ok=True)
+    Image.new("RGBA", (64, 64), (10, 200, 30, 100)).save(os.path.join(src, "translucent.png"))
+    Image.new("CMYK", (64, 32), (0, 255, 255, 0)).save(os.path.join(src, "cmyk.jpg"), quality=95)
+    Image.new("RGB", (4400, 2400), (30, 60, 90)).save(os.path.join(src, "huge.jpg"), quality=80)
+    bars = Image.new("RGB", (800, 600), (0, 0, 0))
+    bars.paste((200, 180, 50), (0, 100, 800, 500))
+    bars.save(os.path.join(src, "bars.png"))
+    Image.new("RGB", (64, 64), (0, 128, 0)).save(os.path.join(src, "fine.jpg"), quality=90)
+    if N.HEIF_OK:
+        Image.new("RGB", (120, 80), (240, 120, 30)).save(os.path.join(src, "phone.heic"), quality=90)
+
+    win.show_page("batch")
+    check(win.toolbar.isHidden() and not win.act_play.isEnabled(), "Batch page hides the Compose toolbar and shortcuts")
+    panel = win.batch.normalize
+    panel.set_folder(src)
+    panel.start()
+    end = time.monotonic() + 90
+    while panel.busy and time.monotonic() < end:
+        QApplication.processEvents()
+        time.sleep(0.01)
+    check(panel._phase == "review" and [c.sug.path.name for c in panel.cards] == ["bars.png"],
+          f"analysis: {panel._phase}, review {[c.sug.path.name for c in panel.cards]}")
+    panel.write_reviewed()
+    end = time.monotonic() + 60
+    while panel.busy and time.monotonic() < end:
+        QApplication.processEvents()
+        time.sleep(0.01)
+    check(panel._phase == "done", f"writing finished ({panel._phase})")
+    out = os.path.join(src, "output")
+
+    def info(name):
+        try:
+            im = Image.open(os.path.join(out, name))
+            return im.format, im.mode, im.size
+        except Exception as exc:
+            return str(exc)
+    bmp = os.path.join(out, "translucent.bmp")
+    bits = N.file_depth(bmp, Image.open(bmp))[0] if os.path.exists(bmp) else 0
+    check(info("translucent.bmp")[0] == "BMP" and bits == 32, f"transparent PNG -> 32-bit BMP ({bits}-bit)")
+    check(info("cmyk.jpg")[:2] == ("JPEG", "RGB"), f"CMYK JPEG -> RGB JPEG {info('cmyk.jpg')}")
+    check(info("huge.jpg")[2] == (3960, 2160), f"downscaled to fit 4096x2160 {info('huge.jpg')}")
+    check(info("bars.png")[2] == (800, 400), f"approved crop applied {info('bars.png')}")
+    check(os.path.getsize(os.path.join(out, "fine.jpg")) == os.path.getsize(os.path.join(src, "fine.jpg")),
+          "files already fine are copied unchanged")
+    if N.HEIF_OK:
+        check(info("phone.jpg")[:2] == ("JPEG", "RGB"), f"HEIC -> JPEG {info('phone.jpg')}")
+    win.show_page("compose")
+    check(not win.toolbar.isHidden() and win.act_play.isEnabled(), "back on Compose: toolbar and shortcuts return")
