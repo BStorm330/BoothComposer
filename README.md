@@ -1,9 +1,9 @@
 # Booth Composer
 
-A Windows desktop tool for building images for LED objects that have several sides but are
-programmed as one screen: the DJ booths, 4-sided columns and outside corners. You drop a separate
-image onto each side (or let one image span sides), preview it on a 3D model of the object and
-export the finished file at the exact resolution.
+A Windows desktop tool for building images and videos for LED objects that have several sides
+but are programmed as one screen: the DJ booths, 4-sided columns and outside corners. You drop a
+separate image or video onto each side (or let one span sides), preview it on a 3D model of the
+object and export the finished PNG, JPG or MP4 at the exact resolution.
 
 ![Booth Composer](docs/screenshot.png)
 
@@ -132,6 +132,34 @@ EXPORT** badge marks the zone.
 * Photos are decoded at up to 2048 px on the long side (about 11 MB each). The cache keeps up to
   512 MB of images, so big photo folders don't exhaust memory.
 
+### Video
+
+![Videos playing in the booth](docs/video.png)
+
+* **Drop videos like images.** MP4, MOV, M4V, MKV, WebM, AVI, WMV, MPG and MTS files show in the
+  bucket with a ▶ mark and their length. They go into zones, spans, Shift-sweeps and the column
+  wrap exactly like images, and use the same fit modes and flip. Mix stills and videos freely.
+* **Play bar.** When any zone holds a video, a bar appears under the editor: **Play / Pause**
+  (Space), drag to scrub, **Home** to jump to the start, and the export **frame rate** (24, 25,
+  29.97, 30, 50, 59.94 or 60 fps; 30 by default). The 3D preview plays along.
+* **Timing.** The piece is as long as its longest clip. Every clip starts at 0:00 together, shorter
+  clips loop, and stills stay up the whole time.
+* **Export (Ctrl+E)** offers **MP4** when there's video: H.264 (High profile, 4:2:0), BT.709
+  colours, limited range, high quality (CRF 16), a keyframe every 2 seconds, no audio. Mirrored
+  faces are applied to every frame, as with images. A progress window shows the frame count and
+  has Cancel. Nothing is written until the export finishes, so cancelling never leaves a broken
+  file or overwrites an older one. The same dialog can still save a PNG/JPG of the current frame,
+  and **Copy image** copies the current frame.
+* **Smooth preview, exact export.** While playing, clips are decoded ahead on background threads.
+  A slow PC skips preview frames rather than freezing the window. The export renders every frame
+  exactly, so it may take longer than real time on a slow PC but never drops frames.
+* **Colours and rotation.** Phone clips are turned upright. Each clip is read with the colour
+  matrix it is tagged with; untagged clips get what players assume (BT.709 for HD, BT.601 for SD).
+* **Edit clips in place.** Clips aren't locked while open, so you can re-render one from your
+  editor over the same file. The app notices and reloads it.
+* H.264 needs an even width and height. All built-in layouts are even; a custom odd-sized layout
+  can still export images.
+
 ## Changing or adding layouts (`layouts.json`)
 
 The built-in shapes are listed above. To change one or add your own, edit `layouts.json`, either
@@ -187,18 +215,18 @@ name as a built-in one replaces it.
 * A broken `layouts.json` never stops the app. Bad entries are skipped with a warning, and the
   built-in layouts are always available.
 
-## Adding video later
+## How video works inside
 
-Video was planned for from the start:
-
-* `booth/media.py`: every zone draws from a `MediaSource` with `frame(t)` and `duration`. Video
-  support means a `VideoSource` (for example built on PyAV or Qt Multimedia's `QVideoSink`) plus
-  adding its extensions to `VIDEO_EXTENSIONS`.
-* `booth/compositor.py`: `render(comp, t)` already takes a time and skips its scaling cache for
-  video frames.
-* `booth/model.py`: `Placement` has a reserved spot for in-point and loop settings.
-* Still needed: a play/scrub bar, and a movie export that calls `render(t)` per frame and pipes the
-  frames to ffmpeg.
+* `booth/video.py`: `VideoSource` (PyAV / FFmpeg) gives exact frames for export and scrubbing, and
+  live frames from a read-ahead thread while playing. It decodes frames just big enough for the
+  layout. `Mp4Writer` writes the H.264 file. Without PyAV the app still runs, with stills only.
+* `booth/compositor.py`: `render(comp, t, live)` draws every zone at time `t`, and `duration(comp)`
+  gives the length (the longest clip).
+* `booth/transport.py`: the play bar. `booth/mainwindow.py` runs the clock and the export.
+* Ideas for later: per-clip start offset, trim, speed and "play once", and other export formats
+  (ProRes is already in the bundled FFmpeg).
+* Licence note: the packaged app includes FFmpeg built with x264, which is GPL-licensed. That's no
+  issue for in-house use. If you ever distribute the .exe outside your company, GPL terms apply.
 
 ## Tests
 
@@ -208,9 +236,21 @@ python -m pytest tests
 ```
 
 `tests/test_review_findings.py` has one regression test per issue from the December 2026 review.
+`tests/test_video.py` covers video: exact frames, looping, colours both ways, rotation, playback
+that never blocks the window, MP4 export (frame count, mirrors, cancel) and video in the bucket.
 `tests/test_real_drag.py` drags with a real mouse pointer under Xvfb. It needs Linux, `xvfb-run` and
 `pip install python-xlib`, and is skipped elsewhere.
 Each was checked by putting the bug back and watching its test fail.
+
+## Changes in 1.5.0
+
+* **Video.** Drop videos into zones, spans and sweeps like images, play and scrub them in the
+  editor and 3D preview, and export an H.264 MP4 at 24–60 fps. Stills and videos mix freely; the
+  longest clip sets the length and shorter ones loop. See *Video* above.
+* Bucket thumbnails keep their shape. Very wide or tall files used to squeeze the other
+  thumbnails and cut off their names.
+* `run.bat` installs new requirements (PyAV) into an existing set-up automatically.
+* The packaged self-test now also writes, plays, scrubs and exports a clip.
 
 ## Changes in 1.4.0
 
@@ -281,9 +321,11 @@ Each was checked by putting the bug back and watching its test fail.
 ```
 main.py              entry point
 booth/layout.py      faces, zones, spans (incl. wrapping) + built-in shapes + layouts.json
-booth/media.py       MediaSource / ImageSource / cache (video plugs in here)
+booth/media.py       MediaSource / ImageSource / cache
+booth/video.py       VideoSource (PyAV/FFmpeg), read-ahead playback, MP4 writer
+booth/transport.py   play / scrub bar
 booth/model.py       placements, spans, fit modes, undo/redo
-booth/compositor.py  renders the 960×384 output
+booth/compositor.py  renders the output at any time t
 booth/canvas.py      drop-zone editor
 booth/bucket.py      folder thumbnail browser
 booth/mockup.py      3D preview of any shape (QPainter, no GPU needed)

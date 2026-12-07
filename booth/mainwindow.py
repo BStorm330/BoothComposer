@@ -4,14 +4,16 @@ from __future__ import annotations
 import os
 import sys
 from datetime import datetime
+from fractions import Fraction
 
-from PySide6.QtCore import QByteArray, QEvent, QFileSystemWatcher, QSettings, QSize, Qt, QTimer
+from PySide6.QtCore import (QByteArray, QElapsedTimer, QEvent, QFileSystemWatcher, QSettings, QSize, Qt,
+                            QTimer)
 from PySide6.QtGui import QAction, QColor, QGuiApplication, QIcon, QImage, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (QColorDialog, QComboBox, QFileDialog, QFrame, QLabel, QMainWindow,
-                               QMenu, QMessageBox, QSizePolicy, QSplitter, QStackedWidget, QToolBar,
-                               QToolButton, QVBoxLayout, QWidget)
+                               QMenu, QMessageBox, QProgressDialog, QSizePolicy, QSplitter, QStackedWidget,
+                               QToolBar, QToolButton, QVBoxLayout, QWidget)
 
-from . import __version__, theme
+from . import __version__, theme, video
 from .bucket import MediaBucket
 from .canvas import ZoneCanvas
 from .compositor import Compositor
@@ -19,6 +21,7 @@ from .layout import BoothLayout
 from .media import DEFAULT_DECODE_LIMIT, MediaLibrary, file_dialog_filter, is_supported
 from .mockup import MockupPanel
 from .model import FIT_MODES, FIT_STRETCH, Composition
+from .transport import TransportBar
 
 
 def _swatch_icon(color: QColor) -> QIcon:
@@ -56,12 +59,26 @@ class MainWindow(QMainWindow):
         saved = self.settings.value("layout_name", "", str)
         self.booth = next((l for l in layouts if l.name == saved), layouts[0])
 
-        self.library = MediaLibrary(decode_limit=decode_limit_for(self.booth))
+        self.library = MediaLibrary(decode_limit=decode_limit_for(self.booth),
+                                    box=QSize(self.booth.width, self.booth.height))
         self.compositor = Compositor(self.library)
         self.comp = self._new_composition(self.booth)
         # One render feeds everything: editor, 3D preview, export, copy, mockup.
         self._design = QImage()   # as the audience sees it
         self._output = QImage()   # what goes to the booth (layout mirrors applied)
+
+        # Video playback. _t is the playhead in seconds; the piece is as long as
+        # its longest clip and shorter clips loop.
+        self._t = 0.0
+        self._length = 0.0
+        self._playing = False
+        self._play_from = 0.0
+        self._clock = QElapsedTimer()
+        self._tick = QTimer(self)
+        self._tick.setTimerType(Qt.PreciseTimer)
+        self._tick.timeout.connect(self._on_tick)
+        self._scrub_timer = QTimer(self, singleShot=True, interval=0)
+        self._scrub_timer.timeout.connect(self.refresh_render)
 
         # Re-render when a placed file changes on disk. Directories are watched
         # too, because many editors save by writing a new file and renaming it.
@@ -185,7 +202,7 @@ class MainWindow(QMainWindow):
         self.act_export = QAction(f"Export {self.booth.width}×{self.booth.height}…", self,
                                   triggered=self.export_image)
         self.act_export.setShortcut(QKeySequence("Ctrl+E"))
-        self.act_export.setToolTip("Save the finished image as PNG or JPG (Ctrl+E)")
+        self.act_export.setToolTip("Save the finished image (PNG/JPG), or the video as MP4 (Ctrl+E)")
         tb.addAction(self.act_export)
         btn = tb.widgetForAction(self.act_export)
         if isinstance(btn, QToolButton):
@@ -193,11 +210,28 @@ class MainWindow(QMainWindow):
 
         open_folder = QAction(self, shortcut=QKeySequence.Open, triggered=lambda: self.bucket.browse())
         self.addAction(open_folder)
+        self.act_play = QAction("Play / pause", self, shortcut=QKeySequence(Qt.Key_Space),
+                                triggered=self.toggle_play)
+        self.addAction(self.act_play)
+        self.act_start = QAction("Back to start", self, shortcut=QKeySequence(Qt.Key_Home),
+                                 triggered=lambda: self.seek(0.0))
+        self.addAction(self.act_start)
         self.toolbar = tb
 
     def _build_body(self) -> None:
+        self.transport = TransportBar()
+        self.transport.playToggled.connect(self.toggle_play)
+        self.transport.scrubbed.connect(self.seek)
+        self.transport.rateChanged.connect(self._on_rate_changed)
+        self.transport.hide()
+        editor = QWidget()
+        ed = QVBoxLayout(editor)
+        ed.setContentsMargins(0, 0, 0, 0)
+        ed.setSpacing(0)
+        ed.addWidget(self.canvas, 1)
+        ed.addWidget(self.transport)
         self.mockup_frame = _panel(self.mockup)
-        self.canvas_frame = _panel(self.canvas)
+        self.canvas_frame = _panel(editor)
         self.bucket_frame = _panel(self.bucket)
 
         def splitter(orient, *stretch):
@@ -291,12 +325,15 @@ class MainWindow(QMainWindow):
         if s.value("mock_layout", "", str) == self.booth.name:
             self.mockup.view.set_view(float(s.value("mock_yaw", 32.0)), float(s.value("mock_pitch", 14.0)))
         self.bucket.set_thumbnail_size(int(s.value("thumb_size", 120)))
+        self.transport.set_rate(s.value("video_fps", video.DEFAULT_FPS, str))
         folder = start_folder or s.value("bucket_folder", "", str)
         if folder and os.path.isdir(folder):
             self.bucket.set_folder(folder)
 
     def closeEvent(self, e) -> None:
+        self.pause()
         s = self.settings
+        s.setValue("video_fps", self.transport.rate_label)
         s.setValue("geometry", self.saveGeometry())
         self._save_split_states()
         s.setValue("default_fit", self.fit_combo.currentData())
@@ -310,6 +347,7 @@ class MainWindow(QMainWindow):
         s.setValue("thumb_size", self.bucket.thumbnail_size())
         s.setValue("layout_name", self.booth.name)
         self.mockup.view.set_spinning(False)
+        self.library.clear()  # close video files and stop their read-ahead
         super().closeEvent(e)
 
     # ------------------------------------------------------------------- state
@@ -326,7 +364,8 @@ class MainWindow(QMainWindow):
         exporting, copying or saving a mockup. The library re-reads any file
         whose modified time or size changed, so nothing shows stale pixels.
         """
-        self._design = self.compositor.render(self.comp)
+        self._update_length()
+        self._design = self.compositor.render(self.comp, self._t, live=self._playing)
         self._output = Compositor.to_output(self._design, self.booth)
         self.canvas.set_composite(self._design)
         self.mockup.set_composite(self._design)
@@ -367,10 +406,100 @@ class MainWindow(QMainWindow):
 
     def _out_text(self) -> str:
         text = f"Output {self.booth.width} × {self.booth.height} px   ·   {self.booth.zones_label}"
+        if self._length > 0:
+            text += f"   ·   MP4 {video.format_time(self._length)} at {self.transport.rate_label} fps"
         mirrored = [self.booth.faces[i].name for i in self.booth.mirrored_faces]
         if mirrored:
             text += f"   ·   mirrored in export: {', '.join(mirrored)}"
         return text
+
+    # ---------------------------------------------------------------- playback
+    @property
+    def fps(self) -> Fraction:
+        return video.fps_value(self.transport.rate_label)
+
+    @property
+    def has_video(self) -> bool:
+        return self._length > 0
+
+    @property
+    def playhead(self) -> float:
+        return self._t
+
+    def _update_length(self) -> None:
+        """Length = longest clip. Show the transport only when there's video."""
+        length = self.compositor.duration(self.comp)
+        if length != self._length:
+            self._length = length
+            if length <= 0:
+                self._stop_clock()
+                self._t = 0.0
+            elif self._t >= length:
+                self._t %= length
+            self.transport.set_length(length, self.fps)
+            self.transport.setVisible(length > 0)
+            if hasattr(self, "out_label"):
+                self.out_label.setText(self._out_text())
+        self.transport.set_time(self._t)
+
+    def toggle_play(self) -> None:
+        if self._playing:
+            self.pause()
+        else:
+            self.play()
+
+    def play(self) -> None:
+        if self._length <= 0 or self._playing:
+            return
+        self._playing = True
+        self._play_from = self._t
+        self._clock.start()
+        self._tick.start(max(8, int(1000 / min(60.0, float(self.fps)))))
+        self.transport.set_playing(True)
+
+    def _stop_clock(self) -> None:
+        if self._playing:
+            self._playing = False
+            self._tick.stop()
+            self.library.stop_live()
+            self.transport.set_playing(False)
+
+    def pause(self) -> None:
+        """Stop playing and show the exact frame at the playhead."""
+        if self._playing:
+            self._stop_clock()
+            self.refresh_render()
+
+    def seek(self, t: float) -> None:
+        if self._length <= 0:
+            return
+        self._t = max(0.0, t) % self._length
+        if self._playing:
+            self._play_from = self._t
+            self._clock.restart()
+            self._on_tick()
+        else:
+            self.transport.set_time(self._t)
+            self._scrub_timer.start()  # render the latest position once events settle
+
+    def _on_tick(self) -> None:
+        if not self._playing or self._length <= 0:
+            return
+        self._t = (self._play_from + self._clock.elapsed() / 1000.0) % self._length
+        self._design = self.compositor.render(self.comp, self._t, live=True)
+        self.canvas.set_composite(self._design)
+        if self.mockup_frame.isVisible():
+            self.mockup.set_composite(self._design)
+        self.transport.set_time(self._t)
+
+    def _on_rate_changed(self, label: str) -> None:
+        self.settings.setValue("video_fps", label)
+        self.transport.set_length(self._length, self.fps)
+        self.transport.set_time(self._t)
+        if self._playing:
+            self._tick.start(max(8, int(1000 / min(60.0, float(self.fps)))))
+        if hasattr(self, "out_label"):
+            self.out_label.setText(self._out_text())
 
     def _update_title(self) -> None:
         self.setWindowTitle(f"Booth Composer {__version__} — {self.booth.label}")
@@ -416,7 +545,7 @@ class MainWindow(QMainWindow):
         idx = self.comp.top_index(zone)
         own = idx is not None and not self.comp.placements[idx].is_span
         start = os.path.dirname(self.comp.placements[idx].path) if idx is not None else self.bucket.folder
-        path = self._ask_image(f"Choose image for {zname}" + (" only" if idx is not None and not own else ""),
+        path = self._ask_image(f"Choose image or video for {zname}" + (" only" if idx is not None and not own else ""),
                                start or "")
         if not path:
             return
@@ -459,6 +588,7 @@ class MainWindow(QMainWindow):
         new = self.layouts[index]
         if new is self.booth:
             return
+        self.pause()
         if self.comp.placements and QMessageBox.question(
                 self, "Switch layout", "Switching layouts clears the current zones. Continue?") \
                 != QMessageBox.Yes:
@@ -467,7 +597,8 @@ class MainWindow(QMainWindow):
         self.booth = new
         if hasattr(self, "layout_combo"):
             self.layout_combo.setCurrentIndex(index)
-        self.library.set_decode_limit(decode_limit_for(new))
+        self.library.set_decode_limit(decode_limit_for(new), QSize(new.width, new.height))
+        self._t = 0.0
         bg = self.comp.background
         self.comp = self._new_composition(new)
         self.comp.background = bg
@@ -502,10 +633,12 @@ class MainWindow(QMainWindow):
         return "booth_" + datetime.now().strftime("%Y%m%d_%H%M")
 
     def export_image(self) -> None:
+        """Export button: an MP4 when any zone holds video, otherwise a PNG/JPG."""
         if not self.comp.placements:
             QMessageBox.information(self, "Nothing to export",
-                                    "Drop images into the zones first, then export.")
+                                    "Drop images or videos into the zones first, then export.")
             return
+        self.pause()
         self.refresh_render()  # pick up any file edited since the last render
         missing = self.compositor.missing_paths(self.comp)
         if missing:
@@ -522,15 +655,94 @@ class MainWindow(QMainWindow):
                                     "Export anyway?") != QMessageBox.Yes:
                 return
         folder = self.settings.value("export_folder", "", str) or self.bucket.folder or ""
-        default = os.path.join(folder, f"{self._base_name()}_booth_{self.booth.width}x{self.booth.height}.png")
-        path, chosen = QFileDialog.getSaveFileName(
-            self, "Export booth image", default, "PNG image (*.png);;JPEG image (*.jpg *.jpeg)")
+        base = os.path.join(folder, f"{self._base_name()}_booth_{self.booth.width}x{self.booth.height}")
+        if self.has_video:
+            path, chosen = QFileDialog.getSaveFileName(
+                self, "Export booth video", base + ".mp4",
+                "MP4 video (*.mp4);;PNG image of this frame (*.png);;JPEG image of this frame (*.jpg *.jpeg)")
+        else:
+            path, chosen = QFileDialog.getSaveFileName(
+                self, "Export booth image", base + ".png", "PNG image (*.png);;JPEG image (*.jpg *.jpeg)")
         if not path:
             return
         ext = os.path.splitext(path)[1].lower()
-        if ext not in (".png", ".jpg", ".jpeg"):
-            path += ".jpg" if chosen.startswith("JPEG") else ".png"
-        self.write_output(path)
+        if ext not in (".png", ".jpg", ".jpeg", ".mp4"):
+            ext = ".mp4" if chosen.startswith("MP4") else ".jpg" if chosen.startswith("JPEG") else ".png"
+            path += ext
+        if ext == ".mp4":
+            self.export_video(path)
+        else:
+            self.write_output(path)
+
+    def export_video(self, path: str) -> bool:
+        """MP4 export with a progress window and Cancel."""
+        n = max(1, round(self._length * self.fps))
+        dlg = QProgressDialog(f"Exporting {os.path.basename(path)}…", "Cancel", 0, n, self)
+        dlg.setWindowTitle("Export video")
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+
+        def progress(done: int, total: int, frame: QImage) -> bool:
+            dlg.setLabelText(f"Exporting {os.path.basename(path)}\nFrame {done} of {total}")
+            dlg.setValue(done)  # also keeps the window responsive
+            if done % 6 == 0 or done == total:
+                self.canvas.set_composite(frame)
+            return not dlg.wasCanceled()
+
+        try:
+            return self.write_video(path, progress=progress)
+        finally:
+            dlg.close()
+
+    def write_video(self, path: str, fps_label: str | None = None, progress=None) -> bool:
+        """Render every frame from 0 to the end of the longest clip and write
+        an H.264 MP4. Frames are exact (never skipped) and get the same mirror
+        corrections as image exports. Writes to a temporary file first, so a
+        cancelled or failed export never leaves a broken MP4 behind."""
+        self.pause()
+        length = self.compositor.duration(self.comp)
+        if length <= 0:
+            QMessageBox.information(self, "No video", "Put a video in a zone to export an MP4.")
+            return False
+        fps = video.fps_value(fps_label or self.transport.rate_label)
+        n = max(1, round(length * fps))
+        tmp = path + ".part"
+        try:
+            writer = video.Mp4Writer(tmp, self.booth.width, self.booth.height, fps)
+        except Exception as exc:  # MediaError (odd size), OSError (can't write), codec trouble
+            QMessageBox.critical(self, "Export failed", f"Couldn't start the video:\n{exc}")
+            return False
+        ok = False
+        try:
+            for i in range(n):
+                t = float(Fraction(i) / fps)
+                design = self.compositor.render(self.comp, t)
+                writer.write(Compositor.to_output(design, self.booth))
+                if progress is not None and not progress(i + 1, n, design):
+                    writer.abort()
+                    self.flash("Video export cancelled")
+                    return False
+            writer.close()
+            os.replace(tmp, path)
+            ok = True
+        except Exception as exc:
+            writer.abort()
+            QMessageBox.critical(self, "Export failed", f"Couldn't write:\n{path}\n\n{exc}")
+            return False
+        finally:
+            if not ok and os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+            self.refresh_render()  # back to the frame at the playhead
+        self.settings.setValue("export_folder", os.path.dirname(path))
+        note = " (mirrored sides applied)" if self.booth.mirrored_faces else ""
+        label = fps_label or self.transport.rate_label
+        self.flash(f"Exported {n} frames ({video.format_time(n / fps)} at {label} fps){note} → {path}", 10000)
+        return True
 
     def write_output(self, path: str) -> bool:
         """Render fresh and save the booth file. The editor and 3D preview are
@@ -547,8 +759,10 @@ class MainWindow(QMainWindow):
         return True
 
     def copy_to_clipboard(self) -> None:
+        self.pause()
         QGuiApplication.clipboard().setImage(self.output_image())
-        self.flash(f"Copied {self.booth.width}×{self.booth.height} image to the clipboard")
+        what = f"frame at {video.format_time(self._t)}" if self.has_video else "image"
+        self.flash(f"Copied {self.booth.width}×{self.booth.height} {what} to the clipboard")
 
     def save_mockup(self) -> None:
         folder = self.settings.value("export_folder", "", str) or self.bucket.folder or ""
@@ -562,6 +776,7 @@ class MainWindow(QMainWindow):
         self.write_mockup(path)
 
     def write_mockup(self, path: str, size: QSize = QSize(1920, 1080)) -> bool:
+        self.pause()
         self.refresh_render()  # same fresh render the export uses
         img = self.mockup.view.render_image(size)
         if not img.save(path):

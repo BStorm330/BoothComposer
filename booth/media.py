@@ -1,10 +1,9 @@
 """Media sources.
 
 Everything the compositor draws comes through a ``MediaSource`` that hands back a
-frame for a given time. Stills ignore the time; a future ``VideoSource`` will
-decode the frame at ``t`` seconds. The rest of the app (zones, compositor,
-mockup) already passes a time value through, so adding video means adding a
-source class here and an export path for movies, not reworking the UI.
+frame for a given time. Stills ignore the time; ``video.VideoSource`` decodes
+the frame at ``t`` seconds (looping). Video support needs PyAV; without it the
+app runs with stills only.
 """
 from __future__ import annotations
 
@@ -16,7 +15,7 @@ from PySide6.QtGui import QColorSpace, QImage, QImageReader
 
 _CANDIDATE_IMAGE_EXTS = ("png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff", "webp", "tga", "jfif")
 
-# Filled in when video support lands (e.g. {".mp4", ".mov"}).
+# Filled in at the end of this module when PyAV is available.
 VIDEO_EXTENSIONS: set[str] = set()
 
 # Longest side an image is decoded at. The booth is 960 x 384, so 2048 px
@@ -61,9 +60,17 @@ def is_supported(path: str) -> bool:
     return os.path.splitext(path)[1].lower() in supported_extensions()
 
 
+def is_video_path(path: str) -> bool:
+    return os.path.splitext(path)[1].lower() in VIDEO_EXTENSIONS
+
+
 def file_dialog_filter() -> str:
-    pats = " ".join(f"*{e}" for e in sorted(supported_extensions()))
-    return f"Images ({pats});;All files (*)"
+    def pats(exts):
+        return " ".join(f"*{e}" for e in sorted(exts))
+    if not VIDEO_EXTENSIONS:
+        return f"Images ({pats(image_extensions())});;All files (*)"
+    return (f"Images and videos ({pats(supported_extensions())});;Images ({pats(image_extensions())});;"
+            f"Videos ({pats(VIDEO_EXTENSIONS)});;All files (*)")
 
 
 def normalize_image(img: QImage) -> QImage:
@@ -129,8 +136,16 @@ class MediaSource:
     def size(self) -> QSize:
         raise NotImplementedError
 
-    def frame(self, t: float = 0.0) -> QImage:
+    def frame(self, t: float = 0.0, live: bool = False) -> QImage:
+        """The picture at ``t`` seconds. ``live`` (while playing): video may
+        return the nearest ready frame instead of waiting for the exact one."""
         raise NotImplementedError
+
+    def stop_live(self) -> None:
+        """Playback stopped: release any read-ahead."""
+
+    def close(self) -> None:
+        """Release files and memory. The source may be reopened later."""
 
 
 class ImageSource(MediaSource):
@@ -160,14 +175,19 @@ class ImageSource(MediaSource):
     def size(self) -> QSize:
         return self._image.size()
 
-    def frame(self, t: float = 0.0) -> QImage:
+    def frame(self, t: float = 0.0, live: bool = False) -> QImage:
         return self._image
 
 
-def open_media(path: str, decode_limit: int = DEFAULT_DECODE_LIMIT) -> MediaSource:
+def open_media(path: str, decode_limit: int = DEFAULT_DECODE_LIMIT,
+               box: QSize | None = None) -> MediaSource:
+    """Open an image or video. ``box`` is the layout size: video frames are
+    decoded just big enough for any zone of it (see ``video.work_size``)."""
     ext = os.path.splitext(path)[1].lower()
     if ext in image_extensions():
         return ImageSource(path, decode_limit)
+    if ext in VIDEO_EXTENSIONS:
+        return _video.VideoSource(path, decode_limit, box)
     raise MediaError(f"{os.path.basename(path)}: unsupported file type")
 
 
@@ -188,20 +208,30 @@ class MediaLibrary:
     """
 
     def __init__(self, budget_bytes: int = DEFAULT_CACHE_BUDGET,
-                 decode_limit: int = DEFAULT_DECODE_LIMIT):
+                 decode_limit: int = DEFAULT_DECODE_LIMIT, box: QSize | None = None):
         self._cache: OrderedDict[str, tuple[tuple[float, int], MediaSource]] = OrderedDict()
         self._errors: dict[str, str] = {}
         self.budget_bytes = budget_bytes
         self.decode_limit = decode_limit
+        self.box = QSize(box) if box is not None else None
 
-    def set_decode_limit(self, limit: int) -> None:
-        if limit != self.decode_limit:
+    def set_decode_limit(self, limit: int, box: QSize | None = None) -> None:
+        if limit != self.decode_limit or (box is not None and box != self.box):
             self.decode_limit = limit
+            if box is not None:
+                self.box = QSize(box)
             self.clear()
 
     def clear(self) -> None:
+        for _, src in self._cache.values():
+            src.close()
         self._cache.clear()
         self._errors.clear()
+
+    def stop_live(self) -> None:
+        """Playback paused: stop every clip's read-ahead."""
+        for _, src in self._cache.values():
+            src.stop_live()
 
     @property
     def cached_bytes(self) -> int:
@@ -222,11 +252,15 @@ class MediaLibrary:
         if hit and hit[0] == stamp:
             self._cache.move_to_end(key)
             return hit[1]
+        if hit:
+            hit[1].close()  # changed on disk: let go of the old file before reopening
         try:
-            src = open_media(path, self.decode_limit)
+            src = open_media(path, self.decode_limit, self.box)
         except (OSError, MediaError) as exc:
             self._errors[key] = str(exc)
-            self._cache.pop(key, None)
+            gone = self._cache.pop(key, None)
+            if gone:
+                gone[1].close()
             return None
         self._errors.pop(key, None)
         self._cache[key] = (stamp, src)
@@ -241,7 +275,9 @@ class MediaLibrary:
                 break
             if k == keep:
                 continue
-            total -= self._cache.pop(k)[1].nbytes
+            src = self._cache.pop(k)[1]
+            total -= src.nbytes
+            src.close()
 
     def is_opaque(self, path: str) -> bool:
         src = self.get(path)
@@ -249,3 +285,8 @@ class MediaLibrary:
 
     def error(self, path: str) -> str | None:
         return self._errors.get(_key(path))
+
+
+# Video support (needs PyAV). Imported last because video.py builds on the
+# classes above; it adds its file types to VIDEO_EXTENSIONS when PyAV loads.
+from . import video as _video  # noqa: E402

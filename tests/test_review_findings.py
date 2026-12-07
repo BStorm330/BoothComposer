@@ -157,7 +157,7 @@ def test_wrap_menu_labels_say_whole_wrap(qapp, window, tmp_path):
     texts = [a.text() for a in window.canvas.build_context_menu(0).actions()]
     assert "Flip whole wrap horizontally" in texts
     assert "Remove wrap from all 3 zones" in texts
-    assert "Put another image on Left side only…" in texts
+    assert "Put another image or video on Left side only…" in texts
     assert "Remove the wrap from Left side only" in texts
     assert "Replace wrap image…" in texts
     assert "Flip horizontally" not in texts

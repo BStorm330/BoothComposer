@@ -1,18 +1,22 @@
 """Self-test used by the Windows build: `BoothComposer.exe --smoke-test [log.txt]`.
 
 Builds the real main window and checks that the packaged app can read and
-write PNG/JPEG, lays zones out at the right pixels, handles @2x files, and
-exports and saves a mockup. Exit code 0 = pass. A log is always written.
+write PNG/JPEG, lays zones out at the right pixels, handles @2x files,
+exports and saves a mockup, and that video works end to end (the bundled
+FFmpeg writes an H.264 clip, it plays, scrubs, and exports as an MP4 with the
+right frames). Exit code 0 = pass. A log is always written.
 """
 from __future__ import annotations
 
 import os
 import tempfile
+import time
 import traceback
+from fractions import Fraction
 
 from PySide6.QtCore import QSettings, QSize, qVersion
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QImageReader
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 
 def _near(c: QColor, rgb: tuple[int, int, int], tol: int = 12) -> bool:
@@ -94,6 +98,8 @@ def run_smoke_test(log_path: str | None = None) -> int:
             path = os.path.join(tmp, f"layout{li}.png")
             ok = ok and win.write_output(path) and QImage(path).size() == out.size()
             check(ok, f"layout {lay.label}: {lay.zone_count} zones render and export")
+
+        _video_checks(win, tmp, check, lines)
         win.close()
     except Exception:
         failures.append("exception")
@@ -109,3 +115,58 @@ def run_smoke_test(log_path: str | None = None) -> int:
         pass
     print(text)
     return 0 if not failures else 1
+
+
+def _video_checks(win, tmp: str, check, lines: list[str]) -> None:
+    from . import video
+    lines.append("video engine: " + video.version_text())
+    check(video.AVAILABLE, "video engine (PyAV + FFmpeg) bundled")
+    if not video.AVAILABLE:
+        return
+    red, blue = (255, 0, 0), (0, 0, 255)
+    clip = os.path.join(tmp, "clip.mp4")
+    w = video.Mp4Writer(clip, 320, 180, Fraction(30))
+    for i in range(30):  # 1 s: red for the first half, blue for the second
+        img = QImage(320, 180, QImage.Format_RGB32)
+        img.fill(QColor(*(red if i < 15 else blue)))
+        w.write(img)
+    w.close()
+    check(os.path.getsize(clip) > 0, "write an H.264 clip")
+
+    win._on_layout_chosen(0)
+    lay = win.booth
+    win.comp.clear_all()
+    win.comp.place(clip, 1)
+    check(win.has_video and abs(win._length - 1.0) < 0.05, f"clip length {win._length:.2f} s")
+    centre = lay.zone_rect(1).center()
+
+    def colour_at(t: float) -> QColor:
+        win.seek(t)
+        out = win.output_image()
+        return QColor(out.pixel(centre.x(), centre.y()))
+
+    check(_near(colour_at(0.25), red), "scrub to 0.25 s shows the first half")
+    check(_near(colour_at(0.75), blue), "scrub to 0.75 s shows the second half")
+    check(_near(colour_at(1.25), red), "clips loop (1.25 s = 0.25 s)")
+
+    win.seek(0.0)
+    win.play()
+    end = time.monotonic() + 0.6
+    while time.monotonic() < end:
+        QApplication.processEvents()
+        time.sleep(0.005)
+    moved = win.playhead
+    win.pause()
+    check(moved > 0.2, f"playback advances (playhead {moved:.2f} s after 0.6 s)")
+
+    out_path = os.path.join(tmp, "booth.mp4")
+    check(win.write_video(out_path, "30") and not os.path.exists(out_path + ".part"), "export MP4")
+    src = video.VideoSource(out_path, 4096, None)
+    try:
+        check(src.size() == QSize(lay.width, lay.height), f"MP4 is {src.size().width()}x{src.size().height()}")
+        check(src.frame_count == 30, f"MP4 has {src.frame_count} frames (expected 30)")
+        a = QColor(src.frame(0.25).pixel(centre.x(), centre.y()))
+        b = QColor(src.frame(0.75).pixel(centre.x(), centre.y()))
+        check(_near(a, red) and _near(b, blue), "MP4 frames show the right colours")
+    finally:
+        src.close()

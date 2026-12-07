@@ -25,11 +25,14 @@ class Compositor:
         self._scaled_limit = 48
 
     # ------------------------------------------------------------------ public
-    def render(self, comp: Composition, t: float = 0.0) -> QImage:
+    def render(self, comp: Composition, t: float = 0.0, live: bool = False) -> QImage:
         """The artwork as the audience should see it, at full resolution.
 
-        ``t`` is in seconds and is ignored by stills. This is what the editor and
-        the 3D preview show. Use ``to_output`` for the file sent to the booth.
+        ``t`` is in seconds (stills ignore it; clips loop). ``live`` is for
+        playback: clips hand over the nearest ready frame rather than making
+        the window wait. Export always renders exact frames. This is what the
+        editor and the 3D preview show. Use ``to_output`` for the file sent to
+        the booth.
         """
         lay = comp.layout
         out = QImage(lay.width, lay.height, QImage.Format_ARGB32_Premultiplied)
@@ -45,7 +48,7 @@ class Compositor:
                     clip = clip.united(QRegion(r))
             p.setClipRegion(clip)
             src = self.library.get(pl.path)
-            frame = src.frame(t) if src is not None else QImage()
+            frame = src.frame(t, live) if src is not None else QImage()
             pieces = lay.piece_map(surface)
             if len(pieces) == 1 and pieces[0][0] == surface:
                 self._draw_any(p, frame, surface, pl, comp.background, src)
@@ -87,6 +90,17 @@ class Compositor:
                 p.drawImage(r, flipped, flipped.rect())
             p.end()
         return out
+
+    def duration(self, comp: Composition) -> float:
+        """Length of the piece: the longest visible clip (0 = stills only)."""
+        longest = 0.0
+        for pl in comp.placements:
+            if not pl.visible_zones():
+                continue
+            src = self.library.get(pl.path)
+            if src is not None and src.is_video:
+                longest = max(longest, src.duration)
+        return longest
 
     def missing_paths(self, comp: Composition) -> list[str]:
         return [pl.path for pl in comp.placements if self.library.get(pl.path) is None]

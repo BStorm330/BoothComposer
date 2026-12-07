@@ -1,10 +1,10 @@
-"""Media bucket: browse a folder of images as thumbnails and drag them into zones."""
+"""Media bucket: browse a folder of images and videos as thumbnails and drag them into zones."""
 from __future__ import annotations
 
 import os
 import re
 
-from PySide6.QtCore import (QFileSystemWatcher, QMimeData, QObject, QPoint, QRunnable, QSize,
+from PySide6.QtCore import (QFileSystemWatcher, QMimeData, QObject, QPoint, QRect, QRunnable, QSize,
                             QStandardPaths, Qt, QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import QBrush, QColor, QDrag, QFont, QIcon, QImage, QImageReader, QPainter, QPixmap
 from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget,
@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QLineEdit, QLis
 
 from . import theme
 from .dragdiag import LOG
-from .media import is_supported, normalize_image
+from .media import is_supported, is_video_path, normalize_image
 
 PATH_ROLE = Qt.UserRole + 1
 DIR_ROLE = Qt.UserRole + 2
@@ -42,6 +42,17 @@ class _ThumbJob(QRunnable):
         self.setAutoDelete(True)
 
     def run(self) -> None:
+        if is_video_path(self.path):
+            from .video import thumbnail
+            try:
+                img, info = thumbnail(self.path, THUMB_MAX)
+            except Exception:  # unreadable clip: show the broken icon
+                img, info = QImage(), ""
+            try:
+                self.signals.done.emit(self.path, self.generation, img, info)
+            except RuntimeError:
+                pass
+            return
         reader = QImageReader(self.path)
         reader.setAutoTransform(True)
         sz = reader.size()
@@ -58,6 +69,23 @@ class _ThumbJob(QRunnable):
             self.signals.done.emit(self.path, self.generation, img, info)
         except RuntimeError:
             pass  # bucket was destroyed while we were working
+
+
+def _square(img: QImage) -> QImage:
+    """Centre a thumbnail in a THUMB_MAX square. The grid uses one item size
+    for everything, so every icon must have the same shape or wide and tall
+    files get squeezed and their names cut off."""
+    if img.width() == THUMB_MAX and img.height() == THUMB_MAX:
+        return img
+    out = QImage(THUMB_MAX, THUMB_MAX, QImage.Format_ARGB32_Premultiplied)
+    out.fill(Qt.transparent)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    fitted = img.size().scaled(THUMB_MAX, THUMB_MAX, Qt.KeepAspectRatio)
+    x, y = (THUMB_MAX - fitted.width()) // 2, (THUMB_MAX - fitted.height()) // 2
+    p.drawImage(QRect(x, y, fitted.width(), fitted.height()), img)
+    p.end()
+    return out
 
 
 def _placeholder_icon() -> QIcon:
@@ -221,7 +249,7 @@ class MediaBucket(QWidget):
         title = QLabel("Media bucket")
         title.setObjectName("panelTitle")
         self.browse_btn = QToolButton(text="Browse…")
-        self.browse_btn.setToolTip("Choose a folder of images (Ctrl+O)")
+        self.browse_btn.setToolTip("Choose a folder of images and videos (Ctrl+O)")
         self.browse_btn.clicked.connect(self.browse)
         self.up_btn = QToolButton(text="↑ Up")
         self.up_btn.setToolTip("Go to the parent folder (Backspace)")
@@ -286,7 +314,7 @@ class MediaBucket(QWidget):
 
     def browse(self) -> None:
         start = self._folder or QStandardPaths.writableLocation(QStandardPaths.PicturesLocation)
-        path = QFileDialog.getExistingDirectory(self, "Choose a folder of images", start)
+        path = QFileDialog.getExistingDirectory(self, "Choose a folder of images and videos", start)
         if path:
             self.set_folder(path)
 
@@ -381,7 +409,11 @@ class MediaBucket(QWidget):
             item.setData(Qt.UserRole + 4, mtime)
             self._style_item(item, f.path)
             self.list.addItem(item)
-        bits = [f"{len(files)} image{'s' if len(files) != 1 else ''}"]
+        n_vid = sum(1 for f in files if is_video_path(f.name))
+        n_img = len(files) - n_vid
+        bits = [f"{n_img} image{'s' if n_img != 1 else ''}"]
+        if n_vid:
+            bits.append(f"{n_vid} video{'s' if n_vid != 1 else ''}")
         if dirs:
             bits.append(f"{len(dirs)} folder{'s' if len(dirs) != 1 else ''}")
         self.count_label.setText(" · ".join(bits))
@@ -397,7 +429,7 @@ class MediaBucket(QWidget):
     def _tooltip(name: str, dims: str, size: int) -> str:
         parts = [name]
         if dims:
-            parts.append(f"{dims} px")
+            parts.append(dims if "fps" in dims else f"{dims} px")
         if size:
             parts.append(human_size(size))
         parts.append("Drag into a zone, or double-click to place in the selected zone")
@@ -407,7 +439,7 @@ class MediaBucket(QWidget):
         key = os.path.normcase(path)
         item = self._items.get(key)
         mtime = item.data(Qt.UserRole + 4) if item is not None else None
-        icon = QIcon(QPixmap.fromImage(img)) if not img.isNull() else self._broken
+        icon = QIcon(QPixmap.fromImage(_square(img))) if not img.isNull() else self._broken
         if mtime is not None:
             self._thumbs[(key, mtime)] = (icon, info)
             if len(self._thumbs) > 3000:

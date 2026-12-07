@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
 from . import theme
 from .dragdiag import LOG
-from .media import is_supported
+from .media import is_supported, is_video_path
 from .model import FIT_MODES, FIT_SHORT, FIT_STRETCH, Composition
 
 ZONE_MIME = "application/x-boothcomposer-placement"
@@ -276,7 +276,7 @@ class ZoneCanvas(QWidget):
             for zr in self._zone_rects(i):
                 p.fillRect(zr, QBrush(QColor(255, 255, 255, 16), Qt.BDiagPattern))
             zr = self._zone_rect(i)
-            hint = "Drop image here" if zr.width() > 150 else "Drop image"
+            hint = "Drop image or video here" if zr.width() > 170 else "Drop here"
             hs = self.comp.hidden_span_index(i)
             if hs is not None:
                 noun = self.comp.span_noun(self.comp.placements[hs])
@@ -529,6 +529,8 @@ class ZoneCanvas(QWidget):
     def _placement_tags(self, pl) -> list[str]:
         lay = self.layout_
         tags = [FIT_SHORT.get(pl.fit, pl.fit)]
+        if is_video_path(pl.path):
+            tags.insert(0, "Video")
         if pl.flip_h:
             tags.append("Flipped")
         if pl.is_span:
@@ -705,9 +707,9 @@ class ZoneCanvas(QWidget):
                   f"actions={e.possibleActions()} {describe_mime(e.mimeData())}")
         if not self._accepts(e.mimeData()):
             LOG.refused += 1
-            LOG.last_reason = "no usable image files or folders in the drag"
+            LOG.last_reason = "no usable image/video files or folders in the drag"
             LOG.write("  -> refused: " + LOG.last_reason)
-            self.statusMessage.emit("That can't go in a zone: drop image files (PNG, JPG…) or a folder")
+            self.statusMessage.emit("That can't go in a zone: drop images, videos or a folder")
             e.ignore()
             return
         self._folder_drag = self._is_folder_drag(e.mimeData())
@@ -809,7 +811,7 @@ class ZoneCanvas(QWidget):
                 if n == 1:
                     self.statusMessage.emit(f"Placed {os.path.basename(paths[0])} → {where}")
                 else:
-                    self.statusMessage.emit(f"Placed {n} images starting at {where}")
+                    self.statusMessage.emit(f"Placed {n} files starting at {where}")
             self.select_zone(first)
         e.setDropAction(Qt.CopyAction)
         e.accept()
@@ -898,7 +900,7 @@ class ZoneCanvas(QWidget):
         menu = QMenu(self)
         idx = self.comp.top_index(z)
         if idx is None:
-            act = menu.addAction(f"Choose image for {zname}…")
+            act = menu.addAction(f"Choose image or video for {zname}…")
             act.triggered.connect(lambda: self.chooseImageRequested.emit(z))
             hs = self.comp.hidden_span_index(z)
             if hs is not None:
@@ -913,7 +915,7 @@ class ZoneCanvas(QWidget):
             self._header(menu, f"{os.path.basename(pl.path)}  ({noun}: {where})")
             menu.addSeparator()
             self._header(menu, f"{zname} only")
-            put = menu.addAction(f"Put another image on {zname} only…")
+            put = menu.addAction(f"Put another image or video on {zname} only…")
             put.triggered.connect(lambda: self.chooseImageRequested.emit(z))
             rmz = menu.addAction(f"Remove the {noun} from {zname} only")
             rmz.setShortcut(QKeySequence(Qt.Key_Delete))
@@ -921,7 +923,7 @@ class ZoneCanvas(QWidget):
             menu.addSeparator()
             self._header(menu, f"Whole {noun} ({n_vis} zone{'s' if n_vis != 1 else ''})")
             self._add_fit_and_span(menu, idx, z, f"Flip whole {noun} horizontally")
-            rep = menu.addAction(f"Replace {noun} image…")
+            rep = menu.addAction(f"Replace {noun} {'video' if is_video_path(pl.path) else 'image'}…")
             rep.triggered.connect(lambda: self.replaceImageRequested.emit(idx))
             rev = menu.addAction(reveal)
             rev.triggered.connect(lambda: reveal_in_file_manager(pl.path))
@@ -933,13 +935,14 @@ class ZoneCanvas(QWidget):
             menu.addSeparator()
             self._add_fit_and_span(menu, idx, z, "Flip horizontally")
             menu.addSeparator()
-            rep = menu.addAction("Replace image… (keeps fit and flip)")
+            kind = "video" if is_video_path(pl.path) else "image"
+            rep = menu.addAction(f"Replace {kind}… (keeps fit and flip)")
             rep.triggered.connect(lambda: self.replaceImageRequested.emit(idx))
             rev = menu.addAction(reveal)
             rev.triggered.connect(lambda: reveal_in_file_manager(pl.path))
             menu.addSeparator()
             under = any(p.covers(z) for p in self.comp.placements[:idx])
-            rm = menu.addAction("Remove image" + (" (shows what's underneath)" if under else ""))
+            rm = menu.addAction(f"Remove {kind}" + (" (shows what's underneath)" if under else ""))
             rm.setShortcut(QKeySequence(Qt.Key_Delete))
             rm.triggered.connect(lambda: self.delete_in_zone(z))
         if self.comp.placements:
