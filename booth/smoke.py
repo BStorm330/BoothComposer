@@ -102,6 +102,7 @@ def run_smoke_test(log_path: str | None = None) -> int:
         _video_checks(win, tmp, check, lines)
         _batch_checks(win, tmp, check, lines)
         _video_batch_checks(win, tmp, check, lines)
+        _carousel_checks(win, tmp, check, lines)
         win.close()
     except Exception:
         failures.append("exception")
@@ -326,4 +327,51 @@ def _video_batch_checks(win, tmp: str, check, lines: list[str]) -> None:
           "clips that already play are copied unchanged")
     log = panel.log.toPlainText()
     check("camcorder.mpg → camcorder.mp4" in log and "Deinterlaced" in log, "interlaced MPEG-2 -> deinterlaced MP4")
+    win.show_page("compose")
+
+
+def _carousel_checks(win, tmp: str, check, lines: list[str]) -> None:
+    """Batch page: photo carousel round the column, as images and as a video."""
+    from PIL import Image
+    from . import video
+    src = os.path.join(tmp, "carousel_in")
+    os.makedirs(src, exist_ok=True)
+    colours = [(230, 30, 30), (30, 200, 40), (40, 60, 230), (240, 220, 30), (200, 40, 220)]
+    for i, c in enumerate(colours):
+        Image.new("RGB", (400, 300), c).save(os.path.join(src, f"photo {i + 1}.jpg"), quality=95)
+    panel = win.batch.carousel
+    win.open_batch_for(src, "carousel")
+    check(win.batch.stack.currentWidget() is panel, "Photo carousel opens")
+    col = next((i for i in range(panel.layout_box.count()) if "Column" in panel.layout_box.itemText(i)), -1)
+    check(col >= 0, "the column is offered")
+    panel.layout_box.setCurrentIndex(col)
+    panel.order_box.setCurrentIndex(panel.order_box.findData("name"))
+    modes = ["walk"] + (["video"] if video.AVAILABLE else [])
+    for mode in modes:
+        panel.mode_box.setCurrentIndex(panel.mode_box.findData(mode))
+        panel.hold_spin.setValue(0.5)
+        panel.trans_spin.setValue(0.3)
+        panel.start()
+        end = time.monotonic() + 120
+        while panel.busy and time.monotonic() < end:
+            QApplication.processEvents()
+            time.sleep(0.01)
+        check(panel.status.text().startswith("Done"), f"carousel ({mode}) finished: {panel.status.text()}")
+    out = os.path.join(src, "carousel")
+    walk = os.path.join(out, "Column (4 sides) carousel")
+    jpgs = sorted(f for f in os.listdir(walk) if f.endswith(".jpg")) if os.path.isdir(walk) else []
+    ok = len(jpgs) == 5
+    if ok:
+        img = Image.open(os.path.join(walk, jpgs[1])).convert("RGB")
+        ok = img.size == (1280, 960) and img.getpixel((160, 480))[1] > 150 and img.getpixel((480, 480))[0] > 150
+    check(ok, f"carousel images: {len(jpgs)} made, photo 2 on side 1 and photo 1 on side 2 in the second")
+    if video.AVAILABLE:
+        import av
+        try:
+            c = av.open(os.path.join(out, "Column (4 sides) carousel.mp4"))
+            n = sum(1 for _ in c.decode(video=0))
+            c.close()
+        except Exception as exc:
+            n = f"{exc}"
+        check(n == 5 * (15 + 9), f"carousel video: {n} frames (5 steps of 0.5 s still + 0.3 s slide)")
     win.show_page("compose")

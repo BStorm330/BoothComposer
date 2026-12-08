@@ -270,6 +270,96 @@ class ReviewCard(QFrame):
         self.changed.emit()
 
 
+class FolderForm(QWidget):
+    """Folder and output rows shared by the batch tools. The output follows the
+    folder (``<folder>/<subfolder>``) unless you choose another one."""
+    changed = Signal()
+
+    def __init__(self, settings: QSettings, key: str, noun: tuple[str, str], gather, subfolder: str,
+                 bucket_folder=lambda: "", browse_title: str = "", parent=None):
+        super().__init__(parent)
+        self.settings, self.key, self.noun = settings, key, noun
+        self.gather, self.subfolder, self.bucket_folder = gather, subfolder, bucket_folder
+        self.browse_title = browse_title or f"Folder of {noun[1]}"
+        self.custom_out: str | None = None
+
+        self.folder_edit = QLineEdit()
+        self.folder_edit.setPlaceholderText(f"Folder of {noun[1]}")
+        self.folder_edit.textChanged.connect(self._folder_changed)
+        self.browse_btn = QPushButton("Browse…")
+        self.browse_btn.clicked.connect(self._browse)
+        self.bucket_btn = QPushButton("Use bucket folder")
+        self.bucket_btn.setToolTip("The folder open in the media bucket on the Compose page")
+        self.bucket_btn.clicked.connect(lambda: self.folder_edit.setText(self.bucket_folder() or ""))
+        self.out_label = QLabel()
+        self.out_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.out_btn = QPushButton("Change…")
+        self.out_btn.clicked.connect(self._choose_output)
+        self.count_label = QLabel()
+        self.count_label.setObjectName("dim")
+
+        form = QGridLayout(self)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setHorizontalSpacing(8)
+        form.addWidget(QLabel("Folder"), 0, 0)
+        form.addWidget(self.folder_edit, 0, 1)
+        form.addWidget(self.browse_btn, 0, 2)
+        form.addWidget(self.bucket_btn, 0, 3)
+        form.addWidget(QLabel("Output"), 1, 0)
+        form.addWidget(self.out_label, 1, 1)
+        form.addWidget(self.out_btn, 1, 2)
+        form.addWidget(self.count_label, 2, 1)
+        form.setColumnStretch(1, 1)
+
+    def folder(self) -> Path | None:
+        text = self.folder_edit.text().strip().strip('"')
+        return Path(text) if text else None
+
+    def output_dir(self) -> Path | None:
+        if self.custom_out:
+            return Path(self.custom_out)
+        f = self.folder()
+        return f / self.subfolder if f else None
+
+    def files(self) -> list[Path]:
+        f = self.folder()
+        return self.gather(f) if f and f.is_dir() else []
+
+    def set_editable(self, on: bool) -> None:
+        for w in (self.folder_edit, self.browse_btn, self.bucket_btn, self.out_btn):
+            w.setEnabled(on)
+        if on:
+            self.bucket_btn.setEnabled(bool(self.bucket_folder()))
+
+    def _folder_changed(self, _text: str) -> None:
+        self.custom_out = None  # output follows the folder (typed, pasted or browsed)
+        out = self.output_dir()
+        self.out_label.setText(str(out) if out else "—")
+        f = self.folder()
+        if f and f.is_dir():
+            n = len(self.gather(f))
+            self.count_label.setText(f"{n} {self.noun[0] if n == 1 else self.noun[1]} in this folder")
+            self.settings.setValue(f"batch/{self.key}/folder", str(f))
+        else:
+            self.count_label.setText("Folder not found" if f else "")
+        self.bucket_btn.setEnabled(bool(self.bucket_folder()))
+        self.changed.emit()
+
+    def _browse(self) -> None:
+        start = self.folder_edit.text() or self.bucket_folder() or ""
+        path = QFileDialog.getExistingDirectory(self, self.browse_title, start)
+        if path:
+            self.folder_edit.setText(os.path.normpath(path))
+
+    def _choose_output(self) -> None:
+        start = str(self.output_dir() or "")
+        path = QFileDialog.getExistingDirectory(self, "Output folder", start)
+        if path:
+            self.custom_out = os.path.normpath(path)
+            self.out_label.setText(self.custom_out)
+            self.changed.emit()
+
+
 class FolderToolPanel(QWidget):
     """A batch tool that works on one folder: pick folder and output, tick
     options, Start, review suggestions, Write. Subclasses supply the rules."""
@@ -290,7 +380,6 @@ class FolderToolPanel(QWidget):
         self.bucket_folder = bucket_folder
         self.run = None
         self.cards: list[ReviewCard] = []
-        self._custom_out: str | None = None
         self._phase = "idle"
         self._total = self._done = self._queued = self._finished = 0
         self._current: tuple[str, float] | None = None   # file being written and how far along
@@ -303,32 +392,10 @@ class FolderToolPanel(QWidget):
         desc.setWordWrap(True)
         desc.setObjectName("dim")
 
-        self.folder_edit = QLineEdit()
-        self.folder_edit.setPlaceholderText(f"Folder of {self.NOUN[1]}")
-        self.folder_edit.textChanged.connect(self._folder_changed)
-        browse = QPushButton("Browse…")
-        browse.clicked.connect(self._browse)
-        self.bucket_btn = QPushButton("Use bucket folder")
-        self.bucket_btn.setToolTip("The folder open in the media bucket on the Compose page")
-        self.bucket_btn.clicked.connect(lambda: self.set_folder(self.bucket_folder() or ""))
-        self.out_label = QLabel()
-        self.out_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        out_btn = QPushButton("Change…")
-        out_btn.clicked.connect(self._choose_output)
-        self.count_label = QLabel()
-        self.count_label.setObjectName("dim")
-
-        form = QGridLayout()
-        form.setHorizontalSpacing(8)
-        form.addWidget(QLabel("Folder"), 0, 0)
-        form.addWidget(self.folder_edit, 0, 1)
-        form.addWidget(browse, 0, 2)
-        form.addWidget(self.bucket_btn, 0, 3)
-        form.addWidget(QLabel("Output"), 1, 0)
-        form.addWidget(self.out_label, 1, 1)
-        form.addWidget(out_btn, 1, 2)
-        form.addWidget(self.count_label, 2, 1)
-        form.setColumnStretch(1, 1)
+        self.form = FolderForm(settings, self.KEY, self.NOUN, self.gather, N.OUTPUT_SUBFOLDER, bucket_folder,
+                               f"Folder of {self.NOUN[1]} to normalize")
+        self.folder_edit, self.bucket_btn = self.form.folder_edit, self.form.bucket_btn
+        self.out_label, self.count_label = self.form.out_label, self.form.count_label
 
         self.checks: dict[str, QCheckBox] = {}
         opts = QGridLayout()
@@ -403,7 +470,7 @@ class FolderToolPanel(QWidget):
         lay.setSpacing(10)
         lay.addWidget(title)
         lay.addWidget(desc)
-        lay.addLayout(form)
+        lay.addWidget(self.form)
         lay.addLayout(opts)
         lay.addLayout(run_row)
         lay.addWidget(self.status)
@@ -433,40 +500,18 @@ class FolderToolPanel(QWidget):
         self.folder_edit.setText(folder)
 
     def folder(self) -> Path | None:
-        text = self.folder_edit.text().strip().strip('"')
-        return Path(text) if text else None
+        return self.form.folder()
 
     def output_dir(self) -> Path | None:
-        if self._custom_out:
-            return Path(self._custom_out)
-        f = self.folder()
-        return f / N.OUTPUT_SUBFOLDER if f else None
+        return self.form.output_dir()
 
-    def _folder_changed(self, _text: str) -> None:
-        self._custom_out = None  # output follows the folder (typed, pasted or browsed)
-        out = self.output_dir()
-        self.out_label.setText(str(out) if out else "—")
-        f = self.folder()
-        if f and f.is_dir():
-            n = len(self.gather(f))
-            self.count_label.setText(f"{n} {self.NOUN[0] if n == 1 else self.NOUN[1]} in this folder")
-            self.settings.setValue(f"batch/{self.KEY}/folder", str(f))
-        else:
-            self.count_label.setText("Folder not found" if f else "")
-        self.bucket_btn.setEnabled(bool(self.bucket_folder()))
+    @property
+    def _custom_out(self) -> str | None:
+        return self.form.custom_out
 
-    def _browse(self) -> None:
-        start = self.folder_edit.text() or self.bucket_folder() or ""
-        path = QFileDialog.getExistingDirectory(self, f"Folder of {self.NOUN[1]} to normalize", start)
-        if path:
-            self.set_folder(os.path.normpath(path))
-
-    def _choose_output(self) -> None:
-        start = str(self.output_dir() or "")
-        path = QFileDialog.getExistingDirectory(self, "Output folder", start)
-        if path:
-            self._custom_out = os.path.normpath(path)
-            self.out_label.setText(self._custom_out)
+    @_custom_out.setter
+    def _custom_out(self, value: str | None) -> None:
+        self.form.custom_out = value
 
     # ------------------------------------------------------------------ state
     @property
@@ -482,8 +527,9 @@ class FolderToolPanel(QWidget):
         busy = self.busy
         self.start_btn.setEnabled(not busy)
         self.stop_btn.setEnabled(busy)
-        for w in (*self.checks.values(), self.folder_edit, self.bucket_btn, *self._extra_widgets()):
+        for w in (*self.checks.values(), *self._extra_widgets()):
             w.setEnabled(not busy)
+        self.form.set_editable(not busy)
         reviewing = phase == "review"
         self.write_btn.setEnabled(reviewing and bool(self.cards))
         self.write_btn.setText(f"Write {len(self.cards)} reviewed file{'s' if len(self.cards) != 1 else ''}"
@@ -800,17 +846,21 @@ class BatchPage(QWidget):
     """Tool list on the left, the chosen tool on the right."""
     openInBucket = Signal(str)
 
-    def __init__(self, settings: QSettings, bucket_folder=lambda: "", parent=None):
+    def __init__(self, settings: QSettings, bucket_folder=lambda: "", layouts=None, parent=None):
         super().__init__(parent)
+        from .carouselpage import CarouselPanel
+        from .layout import builtin_layouts
         self.tools = QListWidget()
         self.tools.setFixedWidth(230)
         self.tools.setIconSize(QSize(0, 0))
         self.normalize = NormalizePanel(settings, bucket_folder)
         self.videos = VideoPanel(settings, bucket_folder)
+        self.carousel = CarouselPanel(settings, layouts or builtin_layouts(), bucket_folder)
         self.stack = QStackedWidget()
         for title, tip, panel in [
             ("Normalize images", "Make a folder of images playable on the LED player", self.normalize),
             ("Normalize videos", "Make a folder of clips play on the BrightSign XT1145", self.videos),
+            ("Photo carousel", "Move a folder of photos round the column (or any layout)", self.carousel),
         ]:
             panel.openInBucket.connect(self.openInBucket)
             item = QListWidgetItem(title)
@@ -832,11 +882,11 @@ class BatchPage(QWidget):
         lay.addWidget(self.stack, 1)
 
     @property
-    def panels(self) -> list[FolderToolPanel]:
-        return [self.normalize, self.videos]
+    def panels(self) -> list:
+        return [self.normalize, self.videos, self.carousel]
 
     def open_folder(self, folder: str, kind: str = "images") -> None:
-        panel = self.videos if kind == "videos" else self.normalize
+        panel = {"videos": self.videos, "carousel": self.carousel}.get(kind, self.normalize)
         self.tools.setCurrentRow(self.panels.index(panel))
         panel.set_folder(folder)
 

@@ -4,7 +4,8 @@ A Windows desktop tool for building images and videos for LED objects that have 
 but are programmed as one screen: the DJ booths, 4-sided columns and outside corners. You drop a
 separate image or video onto each side (or let one span sides), preview it on a 3D model of the
 object and export the finished PNG, JPG or MP4 at the exact resolution. The **Batch** tab has tools
-that work on whole folders: normalizing images and videos so the LED player takes them.
+that work on whole folders: normalizing images and videos so the LED player takes them, and a
+photo carousel that moves photos round the column.
 
 ![Booth Composer](docs/screenshot.png)
 
@@ -265,15 +266,60 @@ It works like the image tool (same folder, output, review and log), with these d
     a bar if it's black in all of them, so a dark scene isn't mistaken for bars. Crops go to review.
   * **Largest size**: 4K (4096 × 2160) or HD (1920 × 1080). HD is a lot faster to convert and gives
     smaller files, and the LED objects have fewer pixels than HD anyway; keep 4K for clips that
-    also go to 4K TVs. HD also allows an upright 1080 × 1920 clip (the tall corner). The size limit applies to clips converted for another reason
-    too, and clips bigger than the limit are always converted.
+    also go to 4K TVs. HD also allows an upright 1080 × 1920 clip (the tall corner). The size
+    limit applies to clips converted for another reason too, and clips bigger than the limit are
+    always converted.
 * Camcorder, TV and DVD footage that's interlaced is deinterlaced when converted.
 * Files that need no decision convert in the background while you review the rest. Crop cards say
   **Also: …** when the clip is converted anyway (unticking the crop then only skips the crop).
   The status line shows which clip is converting and how far along it is.
 * 4K conversion is slow, 4K HDR especially (on a 2-core test machine about 5 frames a second;
-  the HD setting made the same clip about 3 times faster). Stop is safe at any point: no half-written files are left behind, and
-  files already written stay. Closing the app asks first while a conversion is running.
+  the HD setting made the same clip about 3 times faster). Stop is safe at any point: no
+  half-written files are left behind, and files already written stay. Closing the app asks first
+  while a conversion is running.
+
+### Photo carousel
+
+Moves a folder of photos round the column (or any layout) for the player. Pick the folder (or
+right-click it in the media bucket: **Photo carousel from this folder…**), choose what to make and
+press **Start**. The preview shows the pictures as they're made.
+
+![Photo carousel](docs/batch_carousel.png)
+
+**Make** (what comes out, in a `carousel` folder next to the photos):
+
+* **Video: photos move from side to side** (the default): one MP4 that loops seamlessly. Each
+  photo starts on side 1, slides (or crossfades) to side 2, 3, 4 and then off, with the next photo
+  following it onto side 1. On the column, a photo leaving side 4 carries on round the corner.
+  With 40 photos, 3 s still and a 0.7 s slide, the video is 2 min 28 s.
+* **Images: photos move from side to side**: the same steps as numbered still images
+  (`Column (4 sides) carousel 001.jpg`, …), one per photo, for the player's own slideshow. Image 2
+  shows photo 2 on side 1, photo 1 on side 2 and so on.
+* **Images: each photo on one side only**: one photo per side, each photo used once (40 photos make
+  10 images on the column). If the photos don't divide evenly, the last image is topped up with
+  photos from the start.
+
+The other settings (all remembered):
+
+* **Layout**: the column is chosen first. Any layout works, and **All layouts (one of each)** makes
+  one for every layout. The booth goes left side → front → right side. The corner's top/bottom
+  halves go along the top, down, and back along the bottom.
+* **Order**: **Shuffle** (a new order every run, the default), **File name** (IMG_2 before IMG_10)
+  or **Date taken** (from the camera's EXIF, else the file's date).
+* **Direction**: side 1 → 4, or the other way round.
+* Video only: **Transition** (Slide or Crossfade), **Still for** (3 s), **Transition time** (0.7 s)
+  and **Frame rate** (30 or 60 fps; 60 makes slides smoother and the file bigger).
+
+Photos are **stretched to fill** each side, whatever their shape, so the whole photo is always
+visible. On a 320 × 960 column side that squeezes landscape photos a lot. Cropping to faces or
+subjects could be added later. Phone photos are turned upright, HEIC works, and colour profiles
+are converted to sRGB, as in the normalize tool.
+
+Moving round needs at least one photo per side (4 for the column), so no photo is ever on two
+sides at once. When you run it again, the images from the last run go to the Recycle Bin once the
+new ones are ready, so the folder never mixes old and new numbered images. Nothing else in the
+folder is touched. Stop is
+safe: the file being made is discarded, and earlier results stay as they were.
 
 ## Changing or adding layouts (`layouts.json`)
 
@@ -357,11 +403,23 @@ python -m pytest tests
 values, rotation, deinterlacing, black-bar detection, steady frame rates (each output frame checked),
 sound formats and sync, Stop and failures, and the page itself. Its test clips are made on the fly
 by `booth/testclips.py`, which the packaged self-test uses too.
+`tests/test_carousel.py` covers the carousel: the walk and slide direction on every layout (wrapping
+zones and mirrored faces included), that every photo visits every side once, the order options,
+upright/stretched photos, the images and video it writes (each checked side by side), stopping,
+and the page.
 `tests/test_video.py` covers video: exact frames, looping, colours both ways, rotation, playback
 that never blocks the window, MP4 export (frame count, mirrors, cancel) and video in the bucket.
 `tests/test_real_drag.py` drags with a real mouse pointer under Xvfb. It needs Linux, `xvfb-run` and
 `pip install python-xlib`, and is skipped elsewhere.
 Each was checked by putting the bug back and watching its test fail.
+
+## Changes in 1.8.0
+
+* **Photo carousel**, the third Batch tool: moves a folder of photos round the column (or any
+  layout) as a looping video with slides or crossfades, as numbered images where each photo visits
+  every side, or as images with one photo per side. Order (shuffle, file name, date taken),
+  direction, timing and frame rate are settings. See *Photo carousel* above.
+* Right-click a folder in the media bucket: **Photo carousel from this folder…**.
 
 ## Changes in 1.7.0
 
@@ -475,6 +533,8 @@ booth/normalize.py   image normalize rules (from image_formatter.py, with fixes)
 booth/videonorm.py   video normalize rules for the BrightSign XT1145
 booth/hdr.py         HDR (HLG / PQ) to standard range
 booth/testclips.py   makes small test clips (tests and the packaged self-test)
+booth/carousel.py    photo carousel: the walk, slides and fades, images and video
+booth/carouselpage.py  the Photo carousel tool on the Batch page
 booth/facedetect.py  face-based rotation check (OpenCV YuNet)
 assets/models/       the YuNet face model (MIT licence)
 booth/model.py       placements, spans, fit modes, undo/redo

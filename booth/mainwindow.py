@@ -311,7 +311,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------- pages
     def _build_pages(self) -> None:
         """Compose (the editor) and Batch (folder tools) as tabs above the toolbar."""
-        self.batch = BatchPage(self.settings, bucket_folder=lambda: self.bucket.folder)
+        self.batch = BatchPage(self.settings, bucket_folder=lambda: self.bucket.folder, layouts=self.layouts)
         self.batch.openInBucket.connect(self.show_in_bucket)
         self.bucket.normalizeRequested.connect(self.open_batch_for)
         self.pages = QStackedWidget()

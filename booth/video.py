@@ -677,6 +677,19 @@ class Mp4Writer:
         for pkt in self._stream.encode(yuv):
             self._container.mux(pkt)
 
+    def write_rgb(self, rgb) -> None:
+        """Write one frame from an RGB numpy array (height x width x 3, uint8)."""
+        frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+        yuv = frame.reformat(format="yuv420p", src_colorspace=Colorspace.ITU709,
+                             dst_colorspace=Colorspace.ITU709, src_color_range=ColorRange.JPEG,
+                             dst_color_range=ColorRange.MPEG,
+                             interpolation=Interpolation.BICUBIC | Interpolation.ACCURATE_RND)
+        yuv.pts = self._n
+        yuv.time_base = self._stream.codec_context.time_base
+        self._n += 1
+        for pkt in self._stream.encode(yuv):
+            self._container.mux(pkt)
+
     def close(self) -> None:
         """Finish the file."""
         for pkt in self._stream.encode(None):

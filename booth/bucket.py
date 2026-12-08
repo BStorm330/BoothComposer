@@ -226,7 +226,7 @@ class MediaBucket(QWidget):
     folderChanged = Signal(str)
     statusMessage = Signal(str)
     refreshed = Signal()  # folder re-read: the main window re-checks placed files too
-    normalizeRequested = Signal(str, str)  # right-click → normalize a folder (path, "images"/"videos")
+    normalizeRequested = Signal(str, str)  # right-click → a batch tool on a folder (path, "images"/"videos"/"carousel")
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -474,12 +474,15 @@ class MediaBucket(QWidget):
             for kind in ("images", "videos"):
                 menu.addAction(f"Normalize {kind} in “{name}” for the LED player…",
                                lambda k=kind: self.normalizeRequested.emit(sub, k))
+            menu.addAction(f"Photo carousel from “{name}”…", lambda: self.normalizeRequested.emit(sub, "carousel"))
             if self._folder:
                 menu.addSeparator()
         if self._folder:
             for kind in ("images", "videos"):
                 menu.addAction(f"Normalize {kind} in this folder for the LED player…",
                                lambda k=kind: self.normalizeRequested.emit(self._folder, k))
+            menu.addAction("Photo carousel from this folder…",
+                           lambda: self.normalizeRequested.emit(self._folder, "carousel"))
         return menu
 
     def _context_menu(self, pos) -> None:
