@@ -226,7 +226,7 @@ class MediaBucket(QWidget):
     folderChanged = Signal(str)
     statusMessage = Signal(str)
     refreshed = Signal()  # folder re-read: the main window re-checks placed files too
-    normalizeRequested = Signal(str)  # right-click → normalize a folder on the Batch page
+    normalizeRequested = Signal(str, str)  # right-click → normalize a folder (path, "images"/"videos")
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -470,11 +470,16 @@ class MediaBucket(QWidget):
         item = self.list.itemAt(pos) if pos is not None else None
         if item is not None and item.data(DIR_ROLE):
             sub = item.data(PATH_ROLE)
-            menu.addAction(f"Normalize “{os.path.basename(sub)}” for the LED player…",
-                           lambda: self.normalizeRequested.emit(sub))
+            name = os.path.basename(sub)
+            for kind in ("images", "videos"):
+                menu.addAction(f"Normalize {kind} in “{name}” for the LED player…",
+                               lambda k=kind: self.normalizeRequested.emit(sub, k))
+            if self._folder:
+                menu.addSeparator()
         if self._folder:
-            menu.addAction("Normalize this folder for the LED player…",
-                           lambda: self.normalizeRequested.emit(self._folder))
+            for kind in ("images", "videos"):
+                menu.addAction(f"Normalize {kind} in this folder for the LED player…",
+                               lambda k=kind: self.normalizeRequested.emit(self._folder, k))
         return menu
 
     def _context_menu(self, pos) -> None:

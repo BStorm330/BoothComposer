@@ -356,10 +356,10 @@ class MainWindow(QMainWindow):
     def show_page(self, name: str) -> None:
         self.page_tabs.setCurrentIndex(1 if name == "batch" else 0)
 
-    def open_batch_for(self, folder: str) -> None:
+    def open_batch_for(self, folder: str, kind: str = "images") -> None:
         """Bucket right-click → Normalize: open the Batch page on that folder."""
         self.show_page("batch")
-        self.batch.open_folder(folder)
+        self.batch.open_folder(folder, kind)
 
     def show_in_bucket(self, folder: str) -> None:
         """Batch → Open output in bucket."""
@@ -396,6 +396,13 @@ class MainWindow(QMainWindow):
             self.bucket.set_folder(folder)
 
     def closeEvent(self, e) -> None:
+        running = [p for p in self.batch.panels if p.busy]
+        if running and QMessageBox.question(
+                self, "Quit",
+                f"“{running[0].TITLE}” is still running. Stop it and quit? "
+                "Files already written stay in the output folder.") != QMessageBox.Yes:
+            e.ignore()
+            return
         self.pause()
         self.batch.shutdown()
         s = self.settings

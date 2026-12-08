@@ -365,11 +365,18 @@ def test_bucket_right_click_opens_batch(qapp, window, src):
     item = next(window.bucket.list.item(i) for i in range(window.bucket.list.count())
                 if window.bucket.list.item(i).text() == "photos")
     pos = window.bucket.list.visualItemRect(item).center()
-    acts = window.bucket.context_menu(pos).actions()
-    assert [a.text() for a in acts] == ["Normalize “photos” for the LED player…",
-                                        "Normalize this folder for the LED player…"]
+    acts = [a for a in window.bucket.context_menu(pos).actions() if not a.isSeparator()]
+    assert [a.text() for a in acts] == ["Normalize images in “photos” for the LED player…",
+                                        "Normalize videos in “photos” for the LED player…",
+                                        "Normalize images in this folder for the LED player…",
+                                        "Normalize videos in this folder for the LED player…"]
     acts[0].trigger()
     assert window.on_batch and window.batch.normalize.folder() == sub
+    assert window.batch.stack.currentWidget() is window.batch.normalize
+    window.show_page("compose")
+    acts[3].trigger()
+    assert window.on_batch and window.batch.videos.folder() == src
+    assert window.batch.stack.currentWidget() is window.batch.videos
 
 
 def test_restart_asks_before_discarding_reviews(qapp, window, src, monkeypatch):

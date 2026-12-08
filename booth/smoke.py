@@ -101,6 +101,7 @@ def run_smoke_test(log_path: str | None = None) -> int:
 
         _video_checks(win, tmp, check, lines)
         _batch_checks(win, tmp, check, lines)
+        _video_batch_checks(win, tmp, check, lines)
         win.close()
     except Exception:
         failures.append("exception")
@@ -239,3 +240,90 @@ def _batch_checks(win, tmp: str, check, lines: list[str]) -> None:
         check(info("phone.jpg")[:2] == ("JPEG", "RGB"), f"HEIC -> JPEG {info('phone.jpg')}")
     win.show_page("compose")
     check(not win.toolbar.isHidden() and win.act_play.isEnabled(), "back on Compose: toolbar and shortcuts return")
+
+
+def _video_batch_checks(win, tmp: str, check, lines: list[str]) -> None:
+    """Batch page: normalize videos (AV1/Opus from the web, iPhone HDR shot upright, letterbox)."""
+    from . import video
+    if not video.AVAILABLE:
+        return
+    import av
+    import numpy as np
+    from . import testclips as T
+
+    src = os.path.join(tmp, "video_in")
+    os.makedirs(src, exist_ok=True)
+    T.make(os.path.join(src, "social.webm"), "libsvtav1", (320, 180), 30, 60, picture=T.flash(30),
+           audio=("libopus", 48000, "stereo"), beep_at=1.0, options={"preset": "12"})
+    T.make(os.path.join(src, "iphone.mov"), "libx265", (320, 180), 30, 10, "yuv420p10le",
+           picture=lambda i, w, h: np.full((h, w, 3), 191, np.uint8), audio=("aac", 44100, "stereo"),
+           rotation=-90, hdr="hlg")
+    T.make(os.path.join(src, "letterbox.mp4"), size=(640, 360), frames=20, picture=T.bars(top=45),
+           audio=("aac", 48000, "stereo"))
+    T.make(os.path.join(src, "fine.mp4"), size=(320, 180), frames=10, audio=("aac", 48000, "stereo"))
+
+    def fields(i, w, h):  # interlaced: the second field is half a frame later
+        img = np.zeros((h, w, 3), np.uint8)
+        img[100:476:2, 100 + 40 * i:300 + 40 * i] = 220
+        img[101:476:2, 120 + 40 * i:320 + 40 * i] = 220
+        return img
+    T.make(os.path.join(src, "camcorder.mpg"), "mpeg2video", (720, 576), 25, 6, picture=fields,
+           options={"flags": "+ildct+ilme"})
+
+    panel = win.batch.videos
+    win.open_batch_for(src, "videos")
+    check(win.batch.stack.currentWidget() is panel and panel.folder() is not None, "Normalize videos opens")
+    panel.start()
+    end = time.monotonic() + 120
+    while (panel._phase != "review" or panel._queued) and panel.busy and time.monotonic() < end:
+        QApplication.processEvents()
+        time.sleep(0.01)
+    check(panel._phase == "review" and [c.sug.path.name for c in panel.cards] == ["letterbox.mp4"],
+          f"video analysis: {panel._phase}, review {[c.sug.path.name for c in panel.cards]}")
+    panel.write_reviewed()
+    end = time.monotonic() + 120
+    while panel.busy and time.monotonic() < end:
+        QApplication.processEvents()
+        time.sleep(0.01)
+    check(panel._phase == "done", f"video writing finished ({panel._phase})")
+    out = os.path.join(src, "output")
+
+    def probe(name):
+        try:
+            c = av.open(os.path.join(out, name))
+            try:
+                v = c.streams.video[0].codec_context
+                frames = [f.to_ndarray(format="rgb24") for f in c.decode(video=0)]
+                return v.name, (v.width, v.height), bool(c.streams.audio), frames
+            finally:
+                c.close()
+        except Exception as exc:
+            return str(exc), None, False, []
+    name, size, sound, _ = probe("social.mp4")
+    check(name == "h264" and size == (320, 180) and sound, f"AV1 + Opus -> H.264 + AAC ({name} {size})")
+    try:
+        c = av.open(os.path.join(out, "social.mp4"))
+        lum = [(float(f.time), f.to_ndarray(format="gray").mean()) for f in c.decode(video=0)]
+        c.close()
+        c = av.open(os.path.join(out, "social.mp4"))
+        beep = None
+        for f in c.decode(audio=0):
+            idx = np.nonzero(np.abs(f.to_ndarray()[0]) > 0.4)[0]
+            if idx.size:
+                beep = float(f.time) + idx[0] / f.sample_rate
+                break
+        c.close()
+        flash = max(lum, key=lambda x: x[1])[0]
+        check(beep is not None and abs(flash - beep) < 0.02, f"sound in sync (picture {flash:.3f} s, sound {beep} s)")
+    except Exception as exc:
+        check(False, f"sound sync check ({exc})")
+    name, size, sound, frames = probe("iphone.mp4")
+    grey = int(frames[0][160, 90, 1]) if frames else -1
+    check(size == (180, 320) and abs(grey - 241) <= 8 and sound,
+          f"iPhone HDR shot upright -> standard range, upright {size}, white {grey}")
+    check(probe("letterbox.mp4")[1] == (640, 268), f"black bars cropped {probe('letterbox.mp4')[1]}")
+    check(os.path.getsize(os.path.join(out, "fine.mp4")) == os.path.getsize(os.path.join(src, "fine.mp4")),
+          "clips that already play are copied unchanged")
+    log = panel.log.toPlainText()
+    check("camcorder.mpg → camcorder.mp4" in log and "Deinterlaced" in log, "interlaced MPEG-2 -> deinterlaced MP4")
+    win.show_page("compose")

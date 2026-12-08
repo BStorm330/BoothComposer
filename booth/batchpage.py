@@ -1,6 +1,8 @@
 """Batch page: tools that work on a whole folder at once.
 
-First tool: Normalize images for the LED player (rules in normalize.py).
+* Normalize images for the LED player (rules in normalize.py)
+* Normalize videos for the XT1145 (rules in videonorm.py)
+
 Analysis runs on background threads. Files that need no decision are written
 straight away; rotation and crop suggestions collect in a review grid, and
 those files are written when you press Write.
@@ -14,12 +16,13 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QRect, QSettings, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QImage, QPixmap, QTransform
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit,
                                QProgressBar, QPushButton, QStackedWidget, QTabWidget,
                                QVBoxLayout, QWidget)
 
 from . import normalize as N
+from . import videonorm as V
 from .facedetect import RotationDetector
 
 # Each worker holds one full-size photo in memory, so keep this small.
@@ -98,13 +101,84 @@ class NormalizeRun(QObject):
         self.written.emit(res)
 
 
+class Queued:
+    """Analysis done; the run is writing this file in the background."""
+
+    def __init__(self, path: Path):
+        self.path = path
+
+
+class VideoRun(QObject):
+    """Normalize videos. Clips are analysed two at a time (quick) and written
+    one at a time (the encoder already uses every core)."""
+    analysed = Signal(object)        # Suggestion (crop to review) or Queued
+    written = Signal(object)         # FileResult
+    progress = Signal(str, float)    # clip name, 0..1
+
+    def __init__(self, files, opts: V.Options, out_dir: Path, parent=None):
+        super().__init__(parent)
+        self.files = list(files)
+        self.opts = opts
+        self.out_dir = Path(out_dir)
+        self.shared = N.shared_stems(self.files)
+        self._plans: dict[Path, V.Plan] = {}
+        self._cancel = threading.Event()
+        self._analyse_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="video-analyse")
+        self._write_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="video-write")
+
+    def start(self) -> None:
+        for f in self.files:
+            self._analyse_pool.submit(self._analyse_one, f)
+
+    def write(self, decisions) -> None:
+        for sug, _rot, crop in decisions:
+            self._write_pool.submit(self._write_one, self._plans[sug.path], crop)
+
+    def cancel(self) -> None:
+        self._cancel.set()
+        self._analyse_pool.shutdown(wait=False, cancel_futures=True)
+        self._write_pool.shutdown(wait=False, cancel_futures=True)
+
+    def close(self) -> None:
+        self._analyse_pool.shutdown(wait=False)
+        self._write_pool.shutdown(wait=False)
+
+    def _analyse_one(self, path: Path) -> None:
+        if self._cancel.is_set():
+            return
+        try:
+            plan = V.analyse(path, self.opts)
+        except Exception as exc:
+            plan = V.Plan(probe=V.Probe(path=Path(path), error=f"{type(exc).__name__}: {exc}"))
+        self._plans[Path(path)] = plan
+        if self._cancel.is_set():
+            return
+        if plan.crop is not None and not plan.probe.error:
+            self.analysed.emit(plan.suggestion())
+            return
+        self.analysed.emit(Queued(Path(path)))  # before the write, so the page counts it first
+        try:
+            self._write_pool.submit(self._write_one, plan, True)
+        except RuntimeError:
+            pass  # stopped meanwhile; the page already ignores this run
+
+    def _write_one(self, plan: V.Plan, crop_ok: bool) -> None:
+        if self._cancel.is_set():
+            return
+        name = plan.probe.path.name
+        res = V.process(plan, self.opts, self.out_dir, self.shared, crop_ok,
+                        progress=lambda f: self.progress.emit(name, f), cancel=self._cancel.is_set)
+        if not self._cancel.is_set():
+            self.written.emit(res)
+
+
 class ReviewCard(QFrame):
     """One file waiting for a decision: before → after, with the suggestions as tick boxes."""
     changed = Signal()
     SIZE = QSize(330, 262)
     THUMB = 140
 
-    def __init__(self, sug: N.Suggestion, parent=None):
+    def __init__(self, sug: N.Suggestion, crop_word: str = "borders", parent=None):
         super().__init__(parent)
         self.setObjectName("card")
         self.sug = sug
@@ -136,8 +210,15 @@ class ReviewCard(QFrame):
         if sug.crop:
             w, h = sug.size
             L, T, R, B = sug.crop
-            self.crop = QCheckBox(f"Crop black borders ({w}×{h} → {R - L}×{B - T})")
+            self.crop = QCheckBox(f"Crop black {crop_word} ({w}×{h} → {R - L}×{B - T})")
             lay.addWidget(self.crop)
+        if sug.notes:
+            also = QLabel("Also: " + "; ".join(sug.notes))
+            also.setObjectName("dim")
+            also.setWordWrap(True)
+            also.setToolTip(also.text())
+            also.setMaximumHeight(also.fontMetrics().lineSpacing() * 2 + 2)
+            lay.addWidget(also)
         for box in (self.rotate, self.crop):
             if box is not None:
                 box.setChecked(True)
@@ -189,42 +270,41 @@ class ReviewCard(QFrame):
         self.changed.emit()
 
 
-class NormalizePanel(QWidget):
+class FolderToolPanel(QWidget):
+    """A batch tool that works on one folder: pick folder and output, tick
+    options, Start, review suggestions, Write. Subclasses supply the rules."""
     openInBucket = Signal(str)
     busyChanged = Signal(bool)
 
-    OPTIONS = [
-        ("convert_formats", "Convert to BMP / PNG / JPEG where the player needs it"),
-        ("to_srgb", "Convert colour profiles to sRGB (phone photos, Adobe RGB, CMYK)"),
-        ("bake_exif", "Apply EXIF rotation to the pixels"),
-        ("detect_rotation", "Suggest rotations from faces (you review)"),
-        ("detect_crop", "Suggest cropping black borders (you review)"),
-        ("downscale", f"Downscale to fit {N.MAX_WIDTH} × {N.MAX_HEIGHT}"),
-    ]
+    KEY = ""                         # settings group: batch/<KEY>/...
+    TITLE = ""
+    DESCRIPTION = ""
+    NOUN = ("file", "files")
+    OPTIONS: list[tuple[str, str]] = []
+    HINT = "Suggestions appear here for you to check."
+    CROP_WORD = "borders"
 
     def __init__(self, settings: QSettings, bucket_folder=lambda: "", parent=None):
         super().__init__(parent)
         self.settings = settings
         self.bucket_folder = bucket_folder
-        self.run: NormalizeRun | None = None
+        self.run = None
         self.cards: list[ReviewCard] = []
         self._custom_out: str | None = None
         self._phase = "idle"
-        self._total = self._done = self._write_total = self._write_done = 0
+        self._total = self._done = self._queued = self._finished = 0
+        self._current: tuple[str, float] | None = None   # file being written and how far along
         self._counts = {"changed": 0, "copied": 0, "errors": 0}
         self._last_out: Path | None = None
 
-        title = QLabel("Normalize images for the LED player")
+        title = QLabel(self.TITLE)
         title.setObjectName("pageTitle")
-        desc = QLabel(
-            f"Makes every image in a folder playable: BMP (8–32-bit), PNG (8/16/24-bit, no transparency) or RGB "
-            f"JPEG, at most {N.MAX_WIDTH} × {N.MAX_HEIGHT}. Your originals are never changed. Results go to the "
-            f"output folder, including copies of files that were already fine.")
+        desc = QLabel(self.DESCRIPTION)
         desc.setWordWrap(True)
         desc.setObjectName("dim")
 
         self.folder_edit = QLineEdit()
-        self.folder_edit.setPlaceholderText("Folder of images")
+        self.folder_edit.setPlaceholderText(f"Folder of {self.NOUN[1]}")
         self.folder_edit.textChanged.connect(self._folder_changed)
         browse = QPushButton("Browse…")
         browse.clicked.connect(self._browse)
@@ -252,12 +332,14 @@ class NormalizePanel(QWidget):
 
         self.checks: dict[str, QCheckBox] = {}
         opts = QGridLayout()
+        rows = max(1, -(-len(self.OPTIONS) // 2))
         for i, (key, text) in enumerate(self.OPTIONS):
             box = QCheckBox(text)
-            box.setChecked(self.settings.value(f"batch/normalize/{key}", True, bool))
-            box.toggled.connect(lambda on, k=key: self.settings.setValue(f"batch/normalize/{k}", on))
+            box.setChecked(self.settings.value(f"batch/{self.KEY}/{key}", True, bool))
+            box.toggled.connect(lambda on, k=key: self.settings.setValue(f"batch/{self.KEY}/{k}", on))
             self.checks[key] = box
-            opts.addWidget(box, i % 3, i // 3)
+            opts.addWidget(box, i % rows, i // rows)
+        self._extra_options(opts, rows)
 
         self.start_btn = QPushButton("Start")
         self.start_btn.setObjectName("primary")
@@ -302,7 +384,7 @@ class NormalizePanel(QWidget):
         self.grid.setSpacing(6)
         self.grid.setSelectionMode(QAbstractItemView.NoSelection)
         self.grid.setGridSize(ReviewCard.SIZE + QSize(12, 12))
-        self.empty_hint = QLabel("Rotation and crop suggestions appear here for you to check.")
+        self.empty_hint = QLabel(self.HINT)
         self.empty_hint.setObjectName("dim")
         self.empty_hint.setAlignment(Qt.AlignCenter)
         review = QWidget()
@@ -328,8 +410,21 @@ class NormalizePanel(QWidget):
         lay.addLayout(act_row)
         lay.addWidget(self.tabs, 1)
 
-        self.set_folder(self.settings.value("batch/normalize/folder", "", str) or self.bucket_folder() or "")
+        self.set_folder(self.settings.value(f"batch/{self.KEY}/folder", "", str) or self.bucket_folder() or "")
         self._set_phase("idle")
+
+    # ---------------------------------------------------------------- the rules
+    def gather(self, folder: Path) -> list[Path]:
+        raise NotImplementedError
+
+    def make_run(self, files, opts, out: Path):
+        raise NotImplementedError
+
+    def options(self):
+        raise NotImplementedError
+
+    def _extra_options(self, grid: QGridLayout, rows: int) -> None:
+        """Room for settings that aren't tick boxes."""
 
     # ------------------------------------------------------------ folder/output
     def set_folder(self, folder: str) -> None:
@@ -353,16 +448,16 @@ class NormalizePanel(QWidget):
         self.out_label.setText(str(out) if out else "—")
         f = self.folder()
         if f and f.is_dir():
-            n = len(N.gather(f))
-            self.count_label.setText(f"{n} image{'s' if n != 1 else ''} in this folder")
-            self.settings.setValue("batch/normalize/folder", str(f))
+            n = len(self.gather(f))
+            self.count_label.setText(f"{n} {self.NOUN[0] if n == 1 else self.NOUN[1]} in this folder")
+            self.settings.setValue(f"batch/{self.KEY}/folder", str(f))
         else:
             self.count_label.setText("Folder not found" if f else "")
         self.bucket_btn.setEnabled(bool(self.bucket_folder()))
 
     def _browse(self) -> None:
         start = self.folder_edit.text() or self.bucket_folder() or ""
-        path = QFileDialog.getExistingDirectory(self, "Folder of images to normalize", start)
+        path = QFileDialog.getExistingDirectory(self, f"Folder of {self.NOUN[1]} to normalize", start)
         if path:
             self.set_folder(os.path.normpath(path))
 
@@ -373,13 +468,10 @@ class NormalizePanel(QWidget):
             self._custom_out = os.path.normpath(path)
             self.out_label.setText(self._custom_out)
 
-    def options(self) -> N.Options:
-        return N.Options(**{k: box.isChecked() for k, box in self.checks.items()})
-
     # ------------------------------------------------------------------ state
     @property
     def busy(self) -> bool:
-        return self._phase in ("analysing", "writing")
+        return self._phase in ("analysing", "writing") or self._queued > 0
 
     @property
     def pending(self) -> int:
@@ -390,7 +482,7 @@ class NormalizePanel(QWidget):
         busy = self.busy
         self.start_btn.setEnabled(not busy)
         self.stop_btn.setEnabled(busy)
-        for w in (*self.checks.values(), self.folder_edit, self.bucket_btn):
+        for w in (*self.checks.values(), self.folder_edit, self.bucket_btn, *self._extra_widgets()):
             w.setEnabled(not busy)
         reviewing = phase == "review"
         self.write_btn.setEnabled(reviewing and bool(self.cards))
@@ -406,6 +498,9 @@ class NormalizePanel(QWidget):
         self.empty_hint.setVisible(not self.cards)
         self.busyChanged.emit(busy)
 
+    def _extra_widgets(self) -> list:
+        return []
+
     def _set_all(self, on: bool) -> None:
         for card in self.cards:
             card.set_all(on)
@@ -415,53 +510,64 @@ class NormalizePanel(QWidget):
         if self.busy:
             return
         folder = self.folder()
+        title = self.TITLE.split(" for ")[0]
         if not folder or not folder.is_dir():
-            QMessageBox.information(self, "Normalize images", "Pick a folder of images first.")
+            QMessageBox.information(self, title, f"Pick a folder of {self.NOUN[1]} first.")
             return
-        files = N.gather(folder)
+        files = self.gather(folder)
         if not files:
-            QMessageBox.information(self, "Normalize images", f"No images found in\n{folder}")
+            QMessageBox.information(self, title, f"No {self.NOUN[1]} found in\n{folder}")
             return
         out = self.output_dir()
         if out.resolve() == folder.resolve():
-            QMessageBox.warning(self, "Normalize images",
+            QMessageBox.warning(self, title,
                                 "The output folder can't be the same as the source folder: "
                                 "results would overwrite your originals.")
             return
         opts = self.options()
-        if not any(vars(opts)[k] for k, _ in self.OPTIONS):
-            QMessageBox.information(self, "Normalize images", "Tick at least one process, then Start.")
+        if not any(vars(opts)[k] for k, _ in self.OPTIONS) and not self._always_runs():
+            QMessageBox.information(self, title, "Tick at least one process, then Start.")
             return
         if self.pending and QMessageBox.question(
-                self, "Normalize images",
+                self, title,
                 f"{self.pending} reviewed file{'s are' if self.pending != 1 else ' is'} waiting to be written. "
                 "Start again and discard those reviews?") != QMessageBox.Yes:
             return
         self._clear()
         self._last_out = out
-        self.run = NormalizeRun(files, opts, out, self)
-        if self.run.detector is not None and not self.run.detector.load():
-            self._log(f"Face check unavailable, so no rotation suggestions: {self.run.detector.error}")
+        self.run = self.make_run(files, opts, out)
+        self._prepare_run(self.run)
         self.run.analysed.connect(self._on_analysed)
         self.run.written.connect(self._on_written)
-        self._total, self._done = len(files), 0
-        self.progress.setRange(0, self._total)
+        if hasattr(self.run, "progress"):
+            self.run.progress.connect(self._on_progress)
+        self._total, self._done, self._queued, self._finished = len(files), 0, 0, 0
+        self.progress.setRange(0, self._total * 100)
         self.progress.setValue(0)
-        self._log(f"Normalizing {self._total} file{'s' if self._total != 1 else ''} from {folder}\n  → {out}")
+        n = self._total
+        self._log(f"Normalizing {n} {self.NOUN[0] if n == 1 else self.NOUN[1]} from {folder}\n  → {out}")
         self._set_phase("analysing")
         self._status()
         self.run.start()
+
+    def _prepare_run(self, run) -> None:
+        """Last checks before a run starts (e.g. loading a model)."""
+
+    def _always_runs(self) -> bool:
+        return False
 
     def stop(self) -> None:
         if not self.run:
             return
         self.run.cancel()
         self.run = None
-        if self._phase == "analysing":
+        if self._phase == "analysing" or (self._done < self._total):
             self._log(f"Stopped after {self._done} of {self._total} files. Reviews discarded.")
-            self._clear_cards()
         else:
-            self._log(f"Stopped: {self._write_total - self._write_done} reviewed files not written.")
+            self._log(f"Stopped: {self._queued} file{'s' if self._queued != 1 else ''} not written.")
+        self._clear_cards()
+        self._queued = 0
+        self._current = None
         self.status.setText("Stopped. Files already written are in the output folder.")
         self._set_phase("idle")
 
@@ -469,10 +575,9 @@ class NormalizePanel(QWidget):
         if self._phase != "review" or not self.run or not self.cards:
             return
         decisions = [(c.sug, *c.decisions()) for c in self.cards]
-        self._write_total, self._write_done = len(decisions), 0
-        self.progress.setRange(0, self._write_total)
-        self.progress.setValue(0)
+        self._queued += len(decisions)
         self._set_phase("writing")
+        self._update_progress()
         self._status()
         self.run.write(decisions)
 
@@ -480,36 +585,63 @@ class NormalizePanel(QWidget):
         if self.run:
             self.run.cancel()
             self.run = None
+        self._phase, self._queued, self._current = "idle", 0, None
 
     # ---------------------------------------------------------------- results
+    @property
+    def _analysis_done(self) -> bool:
+        return self._done >= self._total
+
     def _on_analysed(self, obj) -> None:
         if self.sender() is not self.run:
             return  # a stopped run finishing its last file
         self._done += 1
         if isinstance(obj, N.Suggestion):
             self._add_card(obj)
+        elif isinstance(obj, Queued):
+            self._queued += 1
         else:
             self._record(obj)
-        self.progress.setValue(self._done)
-        if self._done >= self._total:
+        if self._analysis_done:
             if self.cards:
                 self._set_phase("review")
                 self._log(f"Analysis done: {len(self.cards)} to review.")
                 self.tabs.setCurrentIndex(0)
+            elif self._queued:
+                self._set_phase("writing")
             else:
                 self._finish()
+        self._update_progress()
         self._status()
 
     def _on_written(self, res) -> None:
         if self.sender() is not self.run:
             return
-        self._write_done += 1
+        self._queued = max(0, self._queued - 1)
+        self._current = None
         self._record(res)
-        self.progress.setValue(self._write_done)
-        if self._write_done >= self._write_total:
+        if self._analysis_done and self._phase != "review" and self._queued == 0:
             self._clear_cards()
             self._finish()
+        elif self._phase == "review":
+            self._set_phase("review")  # background writes may have finished: refresh buttons
+        self._update_progress()
         self._status()
+
+    def _on_progress(self, name: str, fraction: float) -> None:
+        if self.sender() is not self.run:
+            return
+        self._current = (name, fraction)
+        self._update_progress()
+        self._status()
+
+    def _update_progress(self) -> None:
+        """Written files count whole, the one being converted by how far along it is, and
+        files waiting for (or after) review count half, so the bar moves while you review."""
+        part = self._current[1] if self._current else 0.0
+        waiting = len(self.cards) if self._phase in ("analysing", "review") else min(len(self.cards), self._queued)
+        value = min(self._total, self._finished + part + 0.5 * waiting)
+        self.progress.setValue(int(value * 100))
 
     def _finish(self) -> None:
         if self.run:
@@ -522,6 +654,7 @@ class NormalizePanel(QWidget):
 
     def _record(self, res: N.FileResult) -> None:
         name = res.path.name
+        self._finished += 1
         if res.error:
             self._counts["errors"] += 1
             self._log(f"✗ {name}: {res.error}")
@@ -534,7 +667,7 @@ class NormalizePanel(QWidget):
             self._log(f"✓ {name} → {res.out.name}: {'; '.join(res.actions)}")
 
     def _add_card(self, sug: N.Suggestion) -> None:
-        card = ReviewCard(sug)
+        card = ReviewCard(sug, self.CROP_WORD)
         names = [c.sug.path.name.lower() for c in self.cards]
         row = sum(1 for n in names if n < sug.path.name.lower())  # keep the grid in name order
         self.cards.insert(row, card)
@@ -556,31 +689,111 @@ class NormalizePanel(QWidget):
         self._clear_cards()
         self.log.clear()
         self._counts = {"changed": 0, "copied": 0, "errors": 0}
-        self._write_total = self._write_done = 0
+        self._queued = self._finished = 0
+        self._current = None
 
     def _status(self) -> None:
         c = self._counts
         done = f"{c['changed'] + c['copied']} written" + (
             f", {c['errors']} error{'s' if c['errors'] != 1 else ''}" if c["errors"] else "")
+        working = (f"  Converting {self._current[0]}… {int(self._current[1] * 100)}%"
+                   if self._current and self._queued else "")
         if self._phase == "analysing":
             text = f"Analysing {self._done} of {self._total}…  {done}"
             if self.cards:
                 text += f", {len(self.cards)} to review (you can start ticking now)"
+            text += working
         elif self._phase == "review":
             text = (f"{done}. {len(self.cards)} need your OK: untick anything you don't want, "
-                    f"then Write.")
+                    f"then Write.") + working
         elif self._phase == "writing":
-            text = f"Writing reviewed files: {self._write_done} of {self._write_total}…"
+            text = f"Writing: {self._queued} to go…  {done}" + working
         elif self._phase == "done":
             text = f"Done: {done}. Output: {self._last_out}"
         else:
             text = self.status.text()
         self.status.setText(text)
         if self._phase == "review":
-            self._set_phase("review")  # refresh the Write button's count
+            self.write_btn.setText(f"Write {len(self.cards)} reviewed file{'s' if len(self.cards) != 1 else ''}")
 
     def _log(self, line: str) -> None:
         self.log.appendPlainText(line)
+
+
+class NormalizePanel(FolderToolPanel):
+    KEY = "normalize"
+    TITLE = "Normalize images for the LED player"
+    DESCRIPTION = (
+        f"Makes every image in a folder playable: BMP (8–32-bit), PNG (8/16/24-bit, no transparency) or RGB "
+        f"JPEG, at most {N.MAX_WIDTH} × {N.MAX_HEIGHT}. Your originals are never changed. Results go to the "
+        f"output folder, including copies of files that were already fine.")
+    NOUN = ("image", "images")
+    HINT = "Rotation and crop suggestions appear here for you to check."
+    OPTIONS = [
+        ("convert_formats", "Convert to BMP / PNG / JPEG where the player needs it"),
+        ("to_srgb", "Convert colour profiles to sRGB (phone photos, Adobe RGB, CMYK)"),
+        ("bake_exif", "Apply EXIF rotation to the pixels"),
+        ("detect_rotation", "Suggest rotations from faces (you review)"),
+        ("detect_crop", "Suggest cropping black borders (you review)"),
+        ("downscale", f"Downscale to fit {N.MAX_WIDTH} × {N.MAX_HEIGHT}"),
+    ]
+
+    def gather(self, folder: Path) -> list[Path]:
+        return N.gather(folder)
+
+    def options(self) -> N.Options:
+        return N.Options(**{k: box.isChecked() for k, box in self.checks.items()})
+
+    def make_run(self, files, opts, out: Path):
+        return NormalizeRun(files, opts, out, self)
+
+    def _prepare_run(self, run) -> None:
+        if run.detector is not None and not run.detector.load():
+            self._log(f"Face check unavailable, so no rotation suggestions: {run.detector.error}")
+
+
+class VideoPanel(FolderToolPanel):
+    KEY = "video"
+    TITLE = "Normalize videos for the LED player"
+    DESCRIPTION = (
+        "Makes every clip in a folder play on the BrightSign XT1145 (H.264, H.265 or VP9, 4:2:0, up to "
+        "4096 × 2160 at 60 fps, AAC sound). Clips that already play are copied untouched; the rest become "
+        "H.264 MP4 with the sound kept. Your originals are never changed.")
+    NOUN = ("clip", "clips")
+    HINT = "Black-bar crop suggestions appear here for you to check. Other clips convert in the background."
+    CROP_WORD = "bars"
+    OPTIONS = [
+        ("convert_unplayable", "Convert clips the player can't take (codec, container, sound, frame rate)"),
+        ("hdr_to_sdr", "Convert HDR (iPhone, HDR10) to standard range"),
+        ("bake_rotation", "Fix phone clips stored sideways"),
+        ("detect_crop", "Suggest cropping black bars (you review)"),
+    ]
+
+    def _extra_options(self, grid: QGridLayout, rows: int) -> None:
+        self.size_box = QComboBox()
+        self.size_box.addItem("Largest size: 4K (4096 × 2160)", "4k")
+        self.size_box.addItem("Largest size: HD (1920 × 1080), faster and smaller", "hd")
+        i = self.size_box.findData(self.settings.value(f"batch/{self.KEY}/max_size", "4k", str))
+        self.size_box.setCurrentIndex(max(0, i))
+        self.size_box.currentIndexChanged.connect(
+            lambda _i: self.settings.setValue(f"batch/{self.KEY}/max_size", self.size_box.currentData()))
+        grid.addWidget(self.size_box, rows, 0)
+
+    def _extra_widgets(self) -> list:
+        return [self.size_box] if hasattr(self, "size_box") else []
+
+    def _always_runs(self) -> bool:
+        return True  # the size limit always applies
+
+    def gather(self, folder: Path) -> list[Path]:
+        return V.gather(folder)
+
+    def options(self) -> V.Options:
+        return V.Options(**{k: box.isChecked() for k, box in self.checks.items()},
+                         max_size=self.size_box.currentData())
+
+    def make_run(self, files, opts, out: Path):
+        return VideoRun(files, opts, out, self)
 
 
 class BatchPage(QWidget):
@@ -593,11 +806,13 @@ class BatchPage(QWidget):
         self.tools.setFixedWidth(230)
         self.tools.setIconSize(QSize(0, 0))
         self.normalize = NormalizePanel(settings, bucket_folder)
-        self.normalize.openInBucket.connect(self.openInBucket)
+        self.videos = VideoPanel(settings, bucket_folder)
         self.stack = QStackedWidget()
         for title, tip, panel in [
             ("Normalize images", "Make a folder of images playable on the LED player", self.normalize),
+            ("Normalize videos", "Make a folder of clips play on the BrightSign XT1145", self.videos),
         ]:
+            panel.openInBucket.connect(self.openInBucket)
             item = QListWidgetItem(title)
             item.setToolTip(tip)
             item.setSizeHint(QSize(200, 36))
@@ -616,16 +831,22 @@ class BatchPage(QWidget):
         lay.addLayout(side)
         lay.addWidget(self.stack, 1)
 
-    def open_folder(self, folder: str) -> None:
-        self.tools.setCurrentRow(0)
-        self.normalize.set_folder(folder)
+    @property
+    def panels(self) -> list[FolderToolPanel]:
+        return [self.normalize, self.videos]
+
+    def open_folder(self, folder: str, kind: str = "images") -> None:
+        panel = self.videos if kind == "videos" else self.normalize
+        self.tools.setCurrentRow(self.panels.index(panel))
+        panel.set_folder(folder)
 
     def on_show(self) -> None:
         """Page shown: start from the bucket's folder if no folder is set yet."""
-        n = self.normalize
-        if not n.folder() and n.bucket_folder():
-            n.set_folder(n.bucket_folder())
-        n.bucket_btn.setEnabled(bool(n.bucket_folder()) and not n.busy)
+        for n in self.panels:
+            if not n.folder() and n.bucket_folder():
+                n.set_folder(n.bucket_folder())
+            n.bucket_btn.setEnabled(bool(n.bucket_folder()) and not n.busy)
 
     def shutdown(self) -> None:
-        self.normalize.shutdown()
+        for n in self.panels:
+            n.shutdown()

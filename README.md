@@ -4,7 +4,7 @@ A Windows desktop tool for building images and videos for LED objects that have 
 but are programmed as one screen: the DJ booths, 4-sided columns and outside corners. You drop a
 separate image or video onto each side (or let one span sides), preview it on a 3D model of the
 object and export the finished PNG, JPG or MP4 at the exact resolution. The **Batch** tab has tools
-that work on whole folders, starting with normalizing images for the LED player.
+that work on whole folders: normalizing images and videos so the LED player takes them.
 
 ![Booth Composer](docs/screenshot.png)
 
@@ -183,7 +183,7 @@ same rules, with the fixes below, and nothing to install.
 | Size | at most 4096 × 2160 |
 
 1. Pick the folder: **Browse…**, type or paste a path, **Use bucket folder**, or right-click in the
-   media bucket and choose **Normalize this folder…** (or a subfolder).
+   media bucket and choose **Normalize images in this folder…** (or in a subfolder).
 2. Results go to an `output` folder inside it (**Change…** to pick another). Originals are never
    changed, and every file ends up in the output, including copies of ones that were already
    fine. Running again overwrites the previous results. If two files share a name (`photo.heic`
@@ -222,6 +222,58 @@ Fixed compared with `image_formatter.py` 1.0.0:
 * The face check turned full-size photos three times before shrinking them. It now shrinks first.
 * Re-running piled up "(1)" copies. It now overwrites the previous output.
 * Grey + transparency PNGs counted as supported though the spec says no alpha.
+
+### Normalize videos for the LED player
+
+Makes every clip in a folder play on the BrightSign XT1145. Phone videos and social downloads
+usually play already; the ones that don't are iPhone HDR, clips stored sideways, AV1/VP8 WebM
+downloads, old AVI/WMV/MPG files, 120/240 fps slow motion, and pro formats like ProRes.
+
+![Normalize videos](docs/batch_video.png)
+
+| The XT1145 plays | |
+|---|---|
+| Video | H.264 (Main, High), H.265 (Main, Main 10, up to level 5.1), VP9 |
+| Picture | 4:2:0, 8 or 10 bit, up to 4096 × 2160 at 60 fps |
+| Files | .mp4 .mov .mkv .webm .ts |
+| Sound | AAC up to 288 kbps; Opus in WebM |
+
+It works like the image tool (same folder, output, review and log), with these differences:
+
+* **Clips that already play are copied untouched**, byte for byte. `.m4v` files are copied as `.mp4`.
+* **Everything else becomes an H.264 MP4**: High profile, 8-bit 4:2:0, BT.709 colour, a steady
+  frame rate, and AAC sound at 48 kHz. The file can start playing before it's fully read
+  ("fast start"). 4K clips above 30 fps become H.265 instead: several BrightSign models stop at
+  4K30 for H.264, and BrightSign doesn't publish H.264 4K limits for the XT1145.
+* **The sound always stays.** AAC is kept as it is. MP3, Opus, AC-3, PCM, FLAC and so on are
+  converted to AAC (stereo at 256 kbps, mono at 128 kbps). Surround is mixed down to stereo for
+  the TVs and the house sound system. Picture and sound stay in sync, including clips where the
+  sound starts before or after the picture.
+* Options (remembered next time):
+  * **Convert clips the player can't take**: codec, file type, 4:2:2/4:4:4 colour, over 60 fps
+    (120 → 60, 240 → 60), or sound the player won't take.
+  * **Convert HDR to standard range**: iPhone 12 and later record Dolby Vision HDR by default (it
+    plays as HLG), and HDR10 clips use PQ. On LED walls and most TVs these look flat and washed out.
+    The conversion keeps whites bright, gives highlights up to 1000 nits their own shades instead of
+    flat white, and converts the wider BT.2020 colours to BT.709. With this off, HDR clips that
+    otherwise play are copied as they are. Clips that are converted for another reason always come
+    out standard range.
+  * **Fix phone clips stored sideways**: phones often store video sideways with a "rotate when
+    playing" flag. The clip is written upright instead.
+  * **Suggest cropping black bars**: letterbox, pillarbox (portrait phone video on a 16:9 canvas)
+    or both. About ten frames from across the clip are checked, and a row or column only counts as
+    a bar if it's black in all of them, so a dark scene isn't mistaken for bars. Crops go to review.
+  * **Largest size**: 4K (4096 × 2160) or HD (1920 × 1080). HD is a lot faster to convert and gives
+    smaller files, and the LED objects have fewer pixels than HD anyway; keep 4K for clips that
+    also go to 4K TVs. HD also allows an upright 1080 × 1920 clip (the tall corner). The size limit applies to clips converted for another reason
+    too, and clips bigger than the limit are always converted.
+* Camcorder, TV and DVD footage that's interlaced is deinterlaced when converted.
+* Files that need no decision convert in the background while you review the rest. Crop cards say
+  **Also: …** when the clip is converted anyway (unticking the crop then only skips the crop).
+  The status line shows which clip is converting and how far along it is.
+* 4K conversion is slow, 4K HDR especially (on a 2-core test machine about 5 frames a second;
+  the HD setting made the same clip about 3 times faster). Stop is safe at any point: no half-written files are left behind, and
+  files already written stay. Closing the app asks first while a conversion is running.
 
 ## Changing or adding layouts (`layouts.json`)
 
@@ -301,11 +353,30 @@ python -m pytest tests
 
 `tests/test_review_findings.py` has one regression test per issue from the December 2026 review.
 `tests/test_batch.py` covers the Batch page and every normalize rule and fix above.
+`tests/test_videonorm.py` covers the video tool: what gets copied and why the rest is converted, HDR
+values, rotation, deinterlacing, black-bar detection, steady frame rates (each output frame checked),
+sound formats and sync, Stop and failures, and the page itself. Its test clips are made on the fly
+by `booth/testclips.py`, which the packaged self-test uses too.
 `tests/test_video.py` covers video: exact frames, looping, colours both ways, rotation, playback
 that never blocks the window, MP4 export (frame count, mirrors, cancel) and video in the bucket.
 `tests/test_real_drag.py` drags with a real mouse pointer under Xvfb. It needs Linux, `xvfb-run` and
 `pip install python-xlib`, and is skipped elsewhere.
 Each was checked by putting the bug back and watching its test fail.
+
+## Changes in 1.7.0
+
+* **Normalize videos for the LED player**, the second Batch tool. Clips that play on the XT1145
+  are copied untouched; the rest become H.264 MP4 with the sound kept: iPhone HDR to standard
+  range, sideways phone clips turned upright, black bars cropped (you review), 120/240 fps to 60,
+  interlaced footage deinterlaced, AV1/VP8/WMV/AVI/MPG/ProRes and other formats converted, and an
+  HD size limit for faster, smaller files. See *Normalize videos* above.
+* Right-click in the media bucket now offers **Normalize images…** and **Normalize videos…** for
+  the folder (or a subfolder).
+* Review cards list anything else that happens to the file (**Also: …**), and the progress bar
+  moves while files wait for review.
+* Closing the app while a batch tool is running asks first.
+* The packaged self-test also normalizes a folder of clips (AV1 + Opus, iPhone HDR shot upright,
+  letterbox) and checks the sound sync.
 
 ## Changes in 1.6.0
 
@@ -399,8 +470,11 @@ booth/layout.py      faces, zones, spans (incl. wrapping) + built-in shapes + la
 booth/media.py       MediaSource / ImageSource / cache
 booth/video.py       VideoSource (PyAV/FFmpeg), read-ahead playback, MP4 writer
 booth/transport.py   play / scrub bar
-booth/batchpage.py   Batch page: tool list, Normalize panel, review grid
-booth/normalize.py   normalize rules (from image_formatter.py, with fixes)
+booth/batchpage.py   Batch page: tool list, Normalize images / videos panels, review grid
+booth/normalize.py   image normalize rules (from image_formatter.py, with fixes)
+booth/videonorm.py   video normalize rules for the BrightSign XT1145
+booth/hdr.py         HDR (HLG / PQ) to standard range
+booth/testclips.py   makes small test clips (tests and the packaged self-test)
 booth/facedetect.py  face-based rotation check (OpenCV YuNet)
 assets/models/       the YuNet face model (MIT licence)
 booth/model.py       placements, spans, fit modes, undo/redo

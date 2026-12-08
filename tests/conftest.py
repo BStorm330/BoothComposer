@@ -104,6 +104,7 @@ def window(qapp, tmp_path):
     win.show()
     pump(qapp, 0.05)
     yield win
+    win.batch.shutdown()  # so closing doesn't ask about a run a test left going
     win.close()
     win.deleteLater()
     pump(qapp, 0.02)
