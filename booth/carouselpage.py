@@ -143,6 +143,8 @@ class CarouselPanel(QWidget):
         self.mode_box = self._combo(C.MODES, key + "mode", "video")
         self.order_box = self._combo(C.ORDERS, key + "order", "shuffle")
         self.direction_box = QComboBox()
+        self.path_box = self._combo(C.PATHS, key + "path", "rows_bottom")
+        self.path_box.setToolTip("How photos travel on layouts with top and bottom rows (the corner halves)")
         self.transition_box = self._combo(C.TRANSITIONS, key + "transition", "slide")
         self.hold_spin = self._spin(key + "hold", 3.0, 0.5, 60.0, 0.5)
         self.trans_spin = self._spin(key + "transition_time", 0.7, 0.1, 10.0, 0.1)
@@ -150,9 +152,9 @@ class CarouselPanel(QWidget):
         for fps in (30, 60):
             self.fps_box.addItem(f"{fps} fps", fps)
         self.fps_box.setCurrentIndex(max(0, self.fps_box.findData(settings.value(key + "fps", 30, int))))
-        self._fill_directions(settings.value(key + "reverse", False, bool))
 
         self.layout_box.currentIndexChanged.connect(self._layout_changed)
+        self.path_box.currentIndexChanged.connect(self._path_changed)
         self.direction_box.currentIndexChanged.connect(
             lambda _i: self.settings.setValue(key + "reverse", bool(self.direction_box.currentData())))
         self.fps_box.currentIndexChanged.connect(
@@ -166,16 +168,21 @@ class CarouselPanel(QWidget):
         grid.setHorizontalSpacing(10)
         rows = [("Layout", self.layout_box, "Make", self.mode_box),
                 ("Order", self.order_box, "Direction", self.direction_box),
+                ("Path", self.path_box, None, None),
                 ("Transition", self.transition_box, "Frame rate", self.fps_box),
                 ("Still for", self.hold_spin, "Transition time", self.trans_spin)]
         self._video_labels = []
         for r, (a, wa, b, wb) in enumerate(rows):
-            la, lb = QLabel(a), QLabel(b)
+            la = QLabel(a)
             grid.addWidget(la, r, 0)
             grid.addWidget(wa, r, 1)
-            grid.addWidget(lb, r, 2)
-            grid.addWidget(wb, r, 3)
-            if r >= 2:
+            if b:
+                lb = QLabel(b)
+                grid.addWidget(lb, r, 2)
+                grid.addWidget(wb, r, 3)
+            if r == 2:
+                self.path_label = la
+            if r >= 3:
                 self._video_labels += [la, lb]
         for col in (1, 3):
             grid.setColumnMinimumWidth(col, 300)
@@ -232,6 +239,8 @@ class CarouselPanel(QWidget):
         lay.addWidget(self.tabs, 1)
 
         self.mode_box.currentIndexChanged.connect(self._mode_changed)
+        self._fill_directions(settings.value(key + "reverse", False, bool))
+        self._path_changed()
         self.form.folder_edit.setText(settings.value(key + "folder", "", str) or bucket_folder() or "")
         self._mode_changed()
         self._set_busy(False)
@@ -260,9 +269,9 @@ class CarouselPanel(QWidget):
         self.direction_box.blockSignals(True)
         self.direction_box.clear()
         if len(lays) == 1:
-            names = [lays[0].zones[i].name for i in C.walk_order(lays[0])]
-            self.direction_box.addItem(f"{names[0]} → {names[-1]}", False)
-            self.direction_box.addItem(f"{names[-1]} → {names[0]}", True)
+            forward, backward = C.direction_labels(lays[0], self.path_box.currentData())
+            self.direction_box.addItem(forward, False)
+            self.direction_box.addItem(backward, True)
         else:
             self.direction_box.addItem("Forward (side 1 first)", False)
             self.direction_box.addItem("Reverse", True)
@@ -271,6 +280,13 @@ class CarouselPanel(QWidget):
 
     def _layout_changed(self, _i: int) -> None:
         self.settings.setValue(f"batch/{self.KEY}/layout", self.layout_box.currentData())
+        self._path_changed()
+
+    def _path_changed(self, *_a) -> None:
+        """The path only matters for layouts with rows (the corner halves)."""
+        rows = any(C.has_rows(l) for l in self.selected_layouts())
+        self.path_box.setVisible(rows)
+        self.path_label.setVisible(rows)
         self._fill_directions(bool(self.direction_box.currentData()))
         self._update_summary()
 
@@ -289,7 +305,7 @@ class CarouselPanel(QWidget):
 
     def options(self) -> C.Options:
         return C.Options(mode=self.mode_box.currentData(), order=self.order_box.currentData(),
-                         reverse=bool(self.direction_box.currentData()),
+                         reverse=bool(self.direction_box.currentData()), path=self.path_box.currentData(),
                          transition=self.transition_box.currentData(), hold=self.hold_spin.value(),
                          transition_time=self.trans_spin.value(), fps=int(self.fps_box.currentData()))
 
@@ -320,7 +336,8 @@ class CarouselPanel(QWidget):
     def _set_busy(self, busy: bool) -> None:
         self.start_btn.setEnabled(not busy)
         self.stop_btn.setEnabled(busy)
-        for w in (self.layout_box, self.mode_box, self.order_box, self.direction_box, self.transition_box,
+        for w in (self.layout_box, self.mode_box, self.order_box, self.direction_box, self.path_box,
+                  self.transition_box,
                   self.hold_spin, self.trans_spin, self.fps_box):
             w.setEnabled(not busy)
         self.form.set_editable(not busy)

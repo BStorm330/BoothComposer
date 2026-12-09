@@ -29,13 +29,14 @@ the window so the editor gets the full height, with the 3D preview and media buc
 The included workflow (`.github/workflows/build-windows.yml`) runs on a Windows machine. It runs the
 tests, builds `BoothComposer.exe` and launches the packaged .exe to self-test it. Open the run under
 **Actions** and download **BoothComposer-windows** from *Artifacts*. Push a tag such as `v1.1.0`
-to also get a GitHub Release with the zip attached.
+to also get a GitHub Release with `BoothComposer.exe` attached (and a zip with the exe and this
+README).
 
 **Option B: build it on a Windows PC.** With
 [Python 3.10+](https://www.python.org/downloads/) installed (tick *Add python.exe to PATH*),
 double-click **`build_exe.bat`**. A few minutes later, `dist\BoothComposer.exe` is ready and has
-passed its self-test. Copy it anywhere, including to machines without Python. Keep `layouts.json`
-next to it if you customise zones.
+passed its self-test. It's a single self-contained file: copy it anywhere, including to machines
+without Python. It needs no other files; settings are kept in Windows' own settings store.
 
 * `build_exe.bat folder` makes a folder build (`dist\BoothComposer\`) that starts faster than the
   single file.
@@ -302,11 +303,21 @@ press **Start**. The preview shows the pictures as they're made.
 The other settings (all remembered):
 
 * **Layout**: the column is chosen first. Any layout works, and **All layouts (one of each)** makes
-  one for every layout. The booth goes left side → front → right side. The corner's top/bottom
-  halves go along the top, down, and back along the bottom.
+  one for every layout. The booth goes left side → front → right side.
+* **Path** (only for layouts with top and bottom rows, like the corner halves):
+  * **Bottom row, then top row** (the default): side 1 bottom → side 2 bottom → off the right
+    edge, in again at the left of side 1 top → side 2 top → off. Everything slides left to right.
+  * **Top row, then bottom row**: the same, starting on the top row.
+  * **Both rows at once**: two photos travel side by side, one along each row. The video is half
+    as long, because two new photos come in at every step.
+  * **Both rows at once, opposite ways**: the top row moves left to right, the bottom row right to
+    left.
+  * **Up each side in turn**: side 1 bottom → side 1 top → side 2 bottom → side 2 top, everything
+    sliding upwards.
+  * **Snake**: along the top, down, and back along the bottom (the 1.8.0 behaviour).
 * **Order**: **Shuffle** (a new order every run, the default), **File name** (IMG_2 before IMG_10)
   or **Date taken** (from the camera's EXIF, else the file's date).
-* **Direction**: side 1 → 4, or the other way round.
+* **Direction**: side 1 → 4, or the other way round (the whole route backwards).
 * Video only: **Transition** (Slide or Crossfade), **Still for** (3 s), **Transition time** (0.7 s)
   and **Frame rate** (30 or 60 fps; 60 makes slides smoother and the file bigger).
 
@@ -321,11 +332,13 @@ new ones are ready, so the folder never mixes old and new numbered images. Nothi
 folder is touched. Stop is
 safe: the file being made is discarded, and earlier results stay as they were.
 
-## Changing or adding layouts (`layouts.json`)
+## Changing or adding layouts (optional `layouts.json`)
 
-The built-in shapes are listed above. To change one or add your own, edit `layouts.json`, either
-next to the .exe or in `%APPDATA%\BoothComposer\`, then restart the app. A layout with the same
-name as a built-in one replaces it.
+The app doesn't need this file: all the shapes above are built into the .exe. It's only for
+adding a new shape or changing one (a different panel size, a mirrored side) without a new build.
+Create `layouts.json` in `%APPDATA%\BoothComposer\` (paste that into Explorer's address bar), then
+restart the app. That keeps the .exe a single file you can move around; a `layouts.json` next to
+the .exe is read too. A layout with the same name as a built-in one replaces it.
 
 ```json
 {
@@ -412,6 +425,15 @@ that never blocks the window, MP4 export (frame count, mirrors, cancel) and vide
 `tests/test_real_drag.py` drags with a real mouse pointer under Xvfb. It needs Linux, `xvfb-run` and
 `pip install python-xlib`, and is skipped elsewhere.
 Each was checked by putting the bug back and watching its test fail.
+
+## Changes in 1.8.1
+
+* Photo carousel: a **Path** setting for layouts with top and bottom rows. The corner halves now
+  go side 1 bottom → side 2 bottom → side 1 top → side 2 top by default, with everything sliding
+  left to right. Other paths: top row first, both rows at once (same way or opposite ways), up
+  each side, or the old snake.
+* `layouts.json` is no longer shipped: the .exe is a single self-contained file and all the shapes
+  are built in. The file is still read if you create one to add your own shape.
 
 ## Changes in 1.8.0
 

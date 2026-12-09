@@ -12,7 +12,9 @@ Takes a folder of photos and moves them round an object's sides (zones):
 
 Photos are stretched to fill each side exactly (no cropping). The column is a
 closed shape, so a photo sliding off side 4 meets side 1. Layouts with top and
-bottom rows are walked in a snake: along the top, then back along the bottom.
+bottom rows (the corner halves) can be walked several ways (PATHS): row by row
+with everything moving left to right (the default: bottom row, then top), both
+rows at once, up each side, or a snake.
 """
 from __future__ import annotations
 
@@ -43,6 +45,16 @@ MODES = {
 }
 ORDERS = {"shuffle": "Shuffle", "name": "File name", "date": "Date taken"}
 TRANSITIONS = {"slide": "Slide", "crossfade": "Crossfade"}
+# How photos travel on layouts with more than one row (one-row layouts just go side to side).
+PATHS = {
+    "rows_bottom": "Bottom row, then top row",
+    "rows_top": "Top row, then bottom row",
+    "together": "Both rows at once",
+    "opposite": "Both rows at once, opposite ways",
+    "columns": "Up each side in turn",
+    "snake": "Snake: along the top, back along the bottom",
+}
+FLIP = {"right": "left", "left": "right", "up": "down", "down": "up"}
 OUTPUT_SUBFOLDER = "carousel"
 JPEG_QUALITY = 92
 PREVIEW_EVERY = 0.25  # seconds between preview pictures sent to the page
@@ -53,6 +65,7 @@ class Options:
     mode: str = "video"
     order: str = "shuffle"
     reverse: bool = False      # walk the sides the other way (side 4 -> 1 on the column)
+    path: str = "rows_bottom"  # see PATHS; only used by layouts with more than one row
     transition: str = "slide"
     hold: float = 3.0          # seconds each step stays still (video)
     transition_time: float = 0.7
@@ -84,15 +97,65 @@ class CarouselError(Exception):
 
 
 # ----------------------------------------------------------------- the walk
-def walk_order(layout: BoothLayout, reverse: bool = False) -> list[int]:
-    """Zones in the order a photo visits them: left to right along each row,
-    snaking back along the next row."""
-    rows = sorted({z.y for z in layout.zones})
-    path = []
-    for r, y in enumerate(rows):
-        row = sorted((i for i, z in enumerate(layout.zones) if z.y == y), key=lambda i: layout.zones[i].x)
-        path += row if r % 2 == 0 else row[::-1]
-    return path[::-1] if reverse else path
+def rows(layout: BoothLayout) -> list[list[int]]:
+    """Zone indices row by row, top to bottom, each row left to right."""
+    ys = sorted({z.y for z in layout.zones})
+    return [sorted((i for i, z in enumerate(layout.zones) if z.y == y), key=lambda i: layout.zones[i].x)
+            for y in ys]
+
+
+def has_rows(layout: BoothLayout) -> bool:
+    return len(rows(layout)) > 1
+
+
+def walk(layout: BoothLayout, path: str = "rows_bottom", reverse: bool = False) -> list[list[Slot]]:
+    """Lanes of slots in the order photos travel. Usually one lane; "together"
+    and "opposite" have one lane per row, all moving at once. ``reverse`` sends
+    photos along the same route backwards."""
+    rws = rows(layout)
+    if len(rws) == 1 or path not in PATHS or path == "snake":
+        order = [zi for r, row in enumerate(rws) for zi in (row if r % 2 == 0 else row[::-1])]
+        return [_neighbour_slots(layout, order[::-1] if reverse else order, reverse)]
+    if path in ("rows_bottom", "rows_top"):     # everything moves left to right, row after row
+        lanes = [[(zi, "right") for row in (rws[::-1] if path == "rows_bottom" else rws) for zi in row]]
+    elif path == "columns":                     # up each side, then up the next
+        xs = sorted({layout.zones[i].x for row in rws for i in row})
+        lanes = [[(i, "up") for x in xs
+                  for i in sorted((i for i, z in enumerate(layout.zones) if z.x == x),
+                                  key=lambda i: -layout.zones[i].y)]]
+    else:                                       # every row at once
+        lanes = []
+        for r, row in enumerate(rws):
+            move = "left" if path == "opposite" and r % 2 else "right"
+            lanes.append([(zi, move) for zi in (row if move == "right" else row[::-1])])
+    if reverse:
+        lanes = [[(zi, FLIP[m]) for zi, m in lane[::-1]] for lane in lanes]
+    return [[_slot(layout, zi, m) for zi, m in lane] for lane in lanes]
+
+
+def slots(layout: BoothLayout, reverse: bool = False, path: str = "rows_bottom") -> list[Slot]:
+    """All slots, lane after lane."""
+    return [s for lane in walk(layout, path, reverse) for s in lane]
+
+
+def walk_order(layout: BoothLayout, reverse: bool = False, path: str = "rows_bottom") -> list[int]:
+    return [s.zone for s in slots(layout, reverse, path)]
+
+
+def direction_labels(layout: BoothLayout, path: str = "rows_bottom") -> tuple[str, str]:
+    """Names for the two directions (forward, reverse)."""
+    lanes = walk(layout, path)
+    if len(lanes) > 1:
+        return (("Top row left to right", "Top row right to left") if path == "opposite"
+                else ("Left to right", "Right to left"))
+    names = [layout.zones[s.zone].name for s in lanes[0]]
+    return f"{names[0]} → {names[-1]}", f"{names[-1]} → {names[0]}"
+
+
+def _slot(layout: BoothLayout, zi: int, move: str) -> Slot:
+    z = layout.zones[zi]
+    pieces = tuple((r.x(), r.y(), r.width(), r.height(), off) for r, off in layout.piece_map(z.rect))
+    return Slot(zi, z.width, z.height, pieces, move)
 
 
 def _centre(layout: BoothLayout, i: int) -> tuple[float, float]:
@@ -100,8 +163,8 @@ def _centre(layout: BoothLayout, i: int) -> tuple[float, float]:
     return z.x + z.width / 2, z.y + z.height / 2
 
 
-def slots(layout: BoothLayout, reverse: bool = False) -> list[Slot]:
-    path = walk_order(layout, reverse)
+def _neighbour_slots(layout: BoothLayout, path: list[int], reverse: bool) -> list[Slot]:
+    """Pictures move from each zone towards the next (the column wraps round)."""
     out = []
     for j, zi in enumerate(path):
         cx, cy = _centre(layout, zi)
@@ -118,9 +181,7 @@ def slots(layout: BoothLayout, reverse: bool = False) -> list[Slot]:
             nx, ny = _centre(layout, path[1])
             dx, dy = nx - cx, ny - cy
         move = ("right" if dx >= 0 else "left") if abs(dx) >= abs(dy) else ("down" if dy > 0 else "up")
-        z = layout.zones[zi]
-        pieces = tuple((r.x(), r.y(), r.width(), r.height(), off) for r, off in layout.piece_map(z.rect))
-        out.append(Slot(zi, z.width, z.height, pieces, move))
+        out.append(_slot(layout, zi, move))
     return out
 
 
@@ -135,15 +196,25 @@ def needs(layout: BoothLayout, opts: Options) -> int:
     return 1 if opts.mode == "deal" else len(layout.zones)
 
 
+def lanes_of(layout: BoothLayout, opts: Options) -> int:
+    return len(walk(layout, opts.path, opts.reverse))
+
+
+def steps(photos: int, lanes: int = 1) -> int:
+    """Steps before the walk repeats. Each step brings one new photo per lane."""
+    return photos // math.gcd(photos, lanes)
+
+
 def plan_counts(photos: int, layout: BoothLayout, opts: Options) -> tuple[int, float]:
     """(images or video frames, video seconds)."""
     n = len(layout.zones)
     if opts.mode == "deal":
         return math.ceil(photos / n), 0.0
+    k = steps(photos, lanes_of(layout, opts))
     if opts.mode == "walk":
-        return photos, 0.0
+        return k, 0.0
     hold, trans = _frames(opts)
-    return photos * (hold + trans), photos * (hold + trans) / opts.fps
+    return k * (hold + trans), k * (hold + trans) / opts.fps
 
 
 def describe(photos: int, layout: BoothLayout, opts: Options) -> str:
@@ -155,10 +226,13 @@ def describe(photos: int, layout: BoothLayout, opts: Options) -> str:
     if opts.mode == "deal":
         extra = " The last image reuses photos from the start." if photos % n else ""
         return f"{photos} photos → {count} image{'s' if count != 1 else ''}, one photo per {word[:-1]}.{extra}"
+    lanes = lanes_of(layout, opts)
+    how = (f"each photo visits all {n} {word}" if lanes == 1 else
+           f"{lanes} photos move at once, one per row")
     if opts.mode == "walk":
-        return f"{photos} photos → {count} images; each photo visits all {n} {word}."
+        return f"{photos} photos → {count} images; {how}."
     m, s = divmod(round(seconds), 60)
-    return (f"{photos} photos → one {m}:{s:02d} video that loops; each photo visits all {n} {word} "
+    return (f"{photos} photos → one {m}:{s:02d} video that loops; {how} "
             f"({opts.hold:g} s still + {opts.transition_time:g} s {TRANSITIONS[opts.transition].lower()}).")
 
 
@@ -166,9 +240,10 @@ def _frames(opts: Options) -> tuple[int, int]:
     return max(1, round(opts.hold * opts.fps)), max(1, round(opts.transition_time * opts.fps))
 
 
-def photo_at(step: int, slot: int, photos: int) -> int:
-    """Walking: the photo on ``slot`` at ``step`` (step k starts photo k on the first slot)."""
-    return (step - slot) % photos
+def photo_at(step: int, slot: int, photos: int, lane: int = 0, lanes: int = 1) -> int:
+    """Walking: the photo on ``slot`` of ``lane`` at ``step``. Step k starts photo
+    k on the first slot (photos k*lanes ... k*lanes+lanes-1 with several lanes)."""
+    return (lanes * (step - slot) + lane) % photos
 
 
 def dealt(image: int, slot: int, photos: int, slots_: int) -> int:
@@ -350,7 +425,9 @@ def make(files: list[Path], layout: BoothLayout, opts: Options, out_dir: Path,
     photos = order_photos(list(files), opts.order, opts.seed)
     if len(photos) < needs(layout, opts):
         raise CarouselError(describe(len(photos), layout, opts))
-    sl = slots(layout, opts.reverse)
+    lanes = walk(layout, opts.path, opts.reverse)
+    sl = [s for lane in lanes for s in lane]
+    places = [(l, j) for l, lane in enumerate(lanes) for j in range(len(lane))]  # lane and slot of each
     canvas = Canvas(layout, sl)
     loader = Photos(photos, {(s.width, s.height) for s in sl})
     out_dir = Path(out_dir)
@@ -365,37 +442,43 @@ def make(files: list[Path], layout: BoothLayout, opts: Options, out_dir: Path,
 
     try:
         if opts.mode == "video":
-            _make_video(photos, layout, opts, out_dir, sl, canvas, loader, res, progress, show, cancel)
+            _make_video(photos, layout, opts, out_dir, sl, places, canvas, loader, res, progress, show, cancel)
         else:
-            _make_images(photos, layout, opts, out_dir, sl, canvas, loader, res, progress, show, cancel)
+            _make_images(photos, layout, opts, out_dir, sl, places, canvas, loader, res, progress, show, cancel)
     finally:
         loader.close()
     for i, err in sorted(loader.errors.items()):
         res.errors.append(f"{photos[i].name}: couldn't read it ({err}); shown black")
     order = {"shuffle": "shuffled", "name": "in file-name order", "date": "in the order they were taken"}
-    route = " → ".join(layout.zones[s.zone].name for s in sl)
+    route = "; ".join(" → ".join(layout.zones[s.zone].name for s in lane) for lane in lanes)
     how = "dealt onto" if opts.mode == "deal" else "moving"
     res.notes.insert(0, f"{len(photos)} photos {order[opts.order]}, {how} {layout.name}: {route}")
     return res
 
 
-def _make_images(photos, layout, opts, out_dir, sl, canvas, loader, res, progress, show, cancel):
-    P, n = len(photos), len(sl)
+def _make_images(photos, layout, opts, out_dir, sl, places, canvas, loader, res, progress, show, cancel):
+    P, n, L = len(photos), len(sl), len(places) and places[-1][0] + 1
     folder_name, prefix = output_names(layout, opts)
     final = out_dir / folder_name
     # A folder of its own for this run (a stopped run may still be tidying up its own).
     work = Path(tempfile.mkdtemp(prefix=folder_name + " ", suffix=".part", dir=out_dir))
-    count = P if opts.mode == "walk" else math.ceil(P / n)
+    count = steps(P, L) if opts.mode == "walk" else math.ceil(P / n)
     digits = max(3, len(str(count)))
-    which = (lambda k, j: photo_at(k, j, P)) if opts.mode == "walk" else (lambda k, j: dealt(k, j, P, n))
+    if opts.mode == "walk":
+        def which(k, i):
+            lane, j = places[i]
+            return photo_at(k, j, P, lane, L)
+    else:
+        def which(k, i):
+            return dealt(k, i, P, n)
     try:
         for k in range(count):
             if cancel():
                 res.stopped = True
                 return
-            loader.want(which(k + a, j) % P for a in range(3) for j in range(n))
-            loader.keep({which(k + a, j) % P for a in range(3) for j in range(n)})
-            rgb = canvas.compose([loader.get(which(k, j), (s.width, s.height)) for j, s in enumerate(sl)])
+            loader.want(which(k + a, i) for a in range(3) for i in range(n))
+            loader.keep({which(k + a, i) for a in range(3) for i in range(n)})
+            rgb = canvas.compose([loader.get(which(k, i), (s.width, s.height)) for i, s in enumerate(sl)])
             out = work / f"{prefix} {k + 1:0{digits}d}.jpg"
             Image.fromarray(rgb).save(out, "JPEG", quality=JPEG_QUALITY, subsampling=0)
             show(rgb, force=k == 0)
@@ -414,23 +497,27 @@ def _make_images(photos, layout, opts, out_dir, sl, canvas, loader, res, progres
         shutil.rmtree(work, ignore_errors=True)
 
 
-def _make_video(photos, layout, opts, out_dir, sl, canvas, loader, res, progress, show, cancel):
+def _make_video(photos, layout, opts, out_dir, sl, places, canvas, loader, res, progress, show, cancel):
     from . import video
-    P, n = len(photos), len(sl)
+    P, L = len(photos), places[-1][0] + 1
+
+    def at(k):
+        return [photo_at(k, j, P, lane, L) for lane, j in places]
     name, _ = output_names(layout, opts)
     final = out_dir / name
     tmp = out_dir / f"{name}.{uuid.uuid4().hex[:8]}.part"
     hold, trans = _frames(opts)
-    total = P * (hold + trans)
+    count = steps(P, L)
+    total = count * (hold + trans)
     writer = video.Mp4Writer(str(tmp), layout.width, layout.height, Fraction(opts.fps))
     written = 0
     try:
-        for k in range(P):
-            ahead = {photo_at(k + a, j, P) for a in range(3) for j in range(n)}
+        for k in range(count):
+            ahead = {i for a in range(3) for i in at(k + a)}
             loader.want(sorted(ahead))
             loader.keep(ahead)
-            now = [loader.get(photo_at(k, j, P), (s.width, s.height)) for j, s in enumerate(sl)]
-            nxt = [loader.get(photo_at(k + 1, j, P), (s.width, s.height)) for j, s in enumerate(sl)]
+            now = [loader.get(i, (s.width, s.height)) for i, s in zip(at(k), sl)]
+            nxt = [loader.get(i, (s.width, s.height)) for i, s in zip(at(k + 1), sl)]
             still = canvas.compose(now)
             show(still, force=k == 0)
             for _ in range(hold):
@@ -451,7 +538,7 @@ def _make_video(photos, layout, opts, out_dir, sl, canvas, loader, res, progress
                 writer.write_rgb(rgb)
                 written += 1
                 show(rgb)
-            progress(written / total, f"Step {k + 1} of {P}")
+            progress(written / total, f"Step {k + 1} of {count}")
         writer.close()
         N._replace(tmp, final)
     except BaseException:

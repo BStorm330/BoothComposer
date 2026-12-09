@@ -70,15 +70,60 @@ def test_walk_order_and_directions_for_every_layout():
     assert {s.move for s in C.slots(col, reverse=True)} == {"left"}
     assert [booth.zones[s.zone].name for s in C.slots(booth)] == ["Left side", "Front", "Right side"]
     assert [s.move for s in C.slots(corner)] == ["right", "right"]
-    snake = C.slots(halves)                                  # along the top, down, back along the bottom
+    snake = C.slots(halves, path="snake")                    # along the top, down, back along the bottom
     assert [halves.zones[s.zone].name for s in snake] == ["Side 1 top", "Side 2 top", "Side 2 bottom",
                                                          "Side 1 bottom"]
     assert [s.move for s in snake] == ["right", "right", "down", "left"]
+    assert C.walk(col, "together") == C.walk(col, "snake") == [C.slots(col)]   # paths only matter with rows
     pairs = L.column_pairs_layout(1)                         # "Sides 4+1" wraps round the seam
     wrap = C.slots(pairs)[1]
     assert wrap.pieces == ((960, 0, 320, 960, 0), (0, 0, 320, 960, 320))
     assert [s.move for s in C.slots(pairs)] == ["right", "right"]
     assert [s.move for s in C.slots(pairs, reverse=True)] == ["left", "left"]
+
+
+def lanes(layout, path, reverse=False):
+    return [[(layout.zones[s.zone].name, s.move) for s in lane] for lane in C.walk(layout, path, reverse)]
+
+
+def test_corner_halves_paths():
+    h = L.corner_halves_layout()
+    assert lanes(h, "rows_bottom") == [[("Side 1 bottom", "right"), ("Side 2 bottom", "right"),
+                                        ("Side 1 top", "right"), ("Side 2 top", "right")]]      # the default
+    assert C.Options().path == "rows_bottom"
+    assert lanes(h, "rows_bottom", reverse=True) == [[("Side 2 top", "left"), ("Side 1 top", "left"),
+                                                      ("Side 2 bottom", "left"), ("Side 1 bottom", "left")]]
+    assert lanes(h, "rows_top") == [[("Side 1 top", "right"), ("Side 2 top", "right"),
+                                     ("Side 1 bottom", "right"), ("Side 2 bottom", "right")]]
+    assert lanes(h, "columns") == [[("Side 1 bottom", "up"), ("Side 1 top", "up"),
+                                    ("Side 2 bottom", "up"), ("Side 2 top", "up")]]
+    assert lanes(h, "together") == [[("Side 1 top", "right"), ("Side 2 top", "right")],
+                                    [("Side 1 bottom", "right"), ("Side 2 bottom", "right")]]
+    assert lanes(h, "opposite") == [[("Side 1 top", "right"), ("Side 2 top", "right")],
+                                    [("Side 2 bottom", "left"), ("Side 1 bottom", "left")]]
+    assert lanes(h, "opposite", reverse=True) == [[("Side 2 top", "left"), ("Side 1 top", "left")],
+                                                  [("Side 1 bottom", "right"), ("Side 2 bottom", "right")]]
+    assert C.direction_labels(h) == ("Side 1 bottom → Side 2 top", "Side 2 top → Side 1 bottom")
+    assert C.direction_labels(h, "together") == ("Left to right", "Right to left")
+    assert C.has_rows(h) and not C.has_rows(L.column_layout())
+
+
+def test_lanes_move_photos_side_by_side():
+    for P in (8, 9):                                          # even: each photo stays in one row
+        k_max = C.steps(P, 2)
+        assert k_max == (4 if P == 8 else 9)
+        for k in range(k_max):
+            on = [C.photo_at(k, j, P, lane, 2) for lane in (0, 1) for j in (0, 1)]
+            assert len(set(on)) == 4                          # never the same photo twice at once
+            for lane in (0, 1):                               # each photo moves one slot along its row
+                assert C.photo_at(k + 1, 1, P, lane, 2) == C.photo_at(k, 0, P, lane, 2)
+            assert C.photo_at(k + k_max, 0, P, 0, 2) == C.photo_at(k, 0, P, 0, 2)    # and the loop closes
+        shown = {C.photo_at(k, 0, P, lane, 2) for k in range(k_max) for lane in (0, 1)}
+        assert shown == set(range(P))                         # every photo gets its turn
+    h = L.corner_halves_layout()
+    assert C.describe(10, h, opts(mode="walk", path="together")) == (
+        "10 photos → 5 images; 2 photos move at once, one per row.")
+    assert C.plan_counts(10, h, opts(mode="video", path="together", hold=1, transition_time=1)) == (300, 10.0)
 
 
 def test_every_photo_visits_every_side_once():
@@ -261,6 +306,35 @@ def test_video_loops_and_slides(tmp_path):
     assert 60 < blend[0] < 200 and 60 < blend[1] < 180
 
 
+def test_corner_halves_video_slides_left_to_right(tmp_path):
+    h = L.corner_halves_layout()
+    files = photos(tmp_path / "in", 6)
+    res = C.make(files, h, opts(mode="video", hold=0.3, transition_time=0.5, fps=30), tmp_path / "out")
+    frames, _ = video_frames(res.outputs[0])
+    assert len(frames) == 6 * (9 + 15)
+    walk = C.walk_order(h)                                     # side 1 bottom, side 2 bottom, side 1 top, side 2 top
+    held = np.asarray(frames[4])
+
+    def on(frame, name):
+        z = next(z for z in h.zones if z.name == name)
+        return frame[z.y + 40:z.y + z.height - 40, z.x + 20:z.x + z.width - 20]
+    names = [h.zones[i].name for i in walk]
+    assert [which_colour(on(held, n)) for n in names] == [0, 5, 4, 3]
+    mid = frames[9 + 7]                                        # halfway through the first slide
+    top_left = on(mid, "Side 1 top")
+    assert which_colour(top_left[:, :100]) == 5               # photo 6 comes in from the left edge...
+    assert which_colour(top_left[:, -100:]) == 4               # ...pushing photo 5 out to the right
+    bottom_right = on(mid, "Side 2 bottom")
+    assert which_colour(bottom_right[:, :100]) == 0 and which_colour(bottom_right[:, -100:]) == 5
+    together = C.make(files, h, opts(mode="video", path="together", hold=0.3, transition_time=0.5, fps=30),
+                      tmp_path / "together")
+    frames, _ = video_frames(together.outputs[0])
+    assert len(frames) == 3 * (9 + 15)                         # 6 photos, two at a time
+    held = frames[4]
+    assert [which_colour(on(held, n)) for n in ("Side 1 top", "Side 2 top", "Side 1 bottom", "Side 2 bottom")] \
+        == [0, 4, 1, 5]
+
+
 def test_needs_enough_photos_and_bad_files(tmp_path):
     col = L.column_layout()
     files = photos(tmp_path / "in", 3)
@@ -336,6 +410,15 @@ def test_carousel_page(qapp, window, tmp_path):
     assert (p.hold_spin.value(), p.trans_spin.value(), p.fps_box.currentData()) == (3.0, 0.7, 30)
     assert "5 photos" in p.count_label.text() and "0:18 video" in p.summary.text()
     assert [p.direction_box.itemText(i) for i in range(2)] == ["Side 1 → Side 4", "Side 4 → Side 1"]
+    assert p.path_box.isHidden()                                    # the column has no rows
+    p.layout_box.setCurrentIndex(p.layout_box.findData("Corner, top/bottom halves"))
+    assert not p.path_box.isHidden() and p.path_box.currentData() == "rows_bottom"
+    assert p.direction_box.itemText(0) == "Side 1 bottom → Side 2 top"
+    p.path_box.setCurrentIndex(p.path_box.findData("together"))
+    assert p.direction_box.itemText(0) == "Left to right" and "2 photos move at once" in p.summary.text()
+    assert window.settings.value("batch/carousel/path") == "together" and p.options().path == "together"
+    p.path_box.setCurrentIndex(p.path_box.findData("rows_bottom"))
+    p.layout_box.setCurrentIndex(p.layout_box.findData("Column (4 sides)"))
     p.mode_box.setCurrentIndex(p.mode_box.findData("walk"))
     assert p.transition_box.isHidden() and p.hold_spin.isHidden()
     assert p.summary.text() == "5 photos → 5 images; each photo visits all 4 sides."

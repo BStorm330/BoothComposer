@@ -41,8 +41,6 @@ echo Building...
   --add-data "assets;assets" ^
   main.py || goto :fail
 
-copy /y layouts.json "%OUT%\" >nul
-
 echo Running the built-in self-test...
 start "" /wait "%OUT%\BoothComposer.exe" --smoke-test "%TEMP%\booth_smoke.log"
 if errorlevel 1 (
@@ -56,7 +54,7 @@ echo  Self-test passed.
 
 echo.
 echo  Done.  The app is in: %CD%\%OUT%
-echo  layouts.json sits next to the .exe - edit it to change zones.
+echo  BoothComposer.exe needs nothing else: copy it anywhere.
 echo.
 explorer "%OUT%"
 pause
